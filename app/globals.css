@@ -1681,3 +1681,204 @@ a {
     gap: 12px;
   }
 }
+/* Private Journal */
+
+.journal-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 28px;
+  max-width: 1100px;
+}
+
+.journal-form-panel h2 {
+  margin-bottom: 22px;
+}
+
+.journal-title-input {
+  width: 100%;
+  margin-top: 8px;
+  border: 1px solid #d5d9d1;
+  border-radius: 4px;
+  background: white;
+  padding: 12px 13px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.journal-title-input:focus {
+  border-color: var(--moss);
+  outline: 2px solid rgb(49 89 78 / 16%);
+  outline-offset: 1px;
+}
+
+.journal-content-input {
+  min-height: 210px;
+}
+
+.journal-character-count {
+  margin: 5px 0 12px;
+  color: #7a867e;
+  font-size: 10px;
+  text-align: right;
+}
+
+.journal-form-actions,
+.journal-entry-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.journal-form-actions .button {
+  margin-top: 8px;
+}
+
+.journal-entries {
+  min-width: 0;
+}
+
+.journal-entries-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.journal-entries-heading h2 {
+  margin: 8px 0 0;
+  color: #344a3d;
+  font-family: var(--serif);
+  font-size: 25px;
+  font-weight: 400;
+  letter-spacing: -0.035em;
+}
+
+.journal-entry-count {
+  color: #748078;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.journal-empty-state {
+  border: 1px solid #e1e6de;
+  border-radius: 10px;
+  background: #f0f4ed;
+  padding: 25px;
+}
+
+.journal-empty-state h3 {
+  margin: 0 0 8px;
+  color: #344a3d;
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 400;
+}
+
+.journal-empty-state p {
+  margin: 0;
+  color: #748078;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.journal-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.journal-entry-card {
+  min-width: 0;
+  border: 1px solid #e1e6de;
+  border-radius: 8px;
+  background: #fbfcf9;
+  padding: 20px;
+}
+
+.journal-entry-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #7a867e;
+  font-size: 10px;
+}
+
+.journal-entry-card h3 {
+  margin: 12px 0;
+  color: #344a3d;
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.journal-entry-content {
+  margin: 0;
+  color: #596a60;
+  font-size: 12px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.journal-entry-actions {
+  margin-top: 18px;
+  border-top: 1px solid #e6eae3;
+  padding-top: 12px;
+}
+
+.journal-edit-button,
+.journal-delete-button,
+.journal-cancel-button {
+  border: 0;
+  background: transparent;
+  padding: 5px 0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.journal-edit-button {
+  color: var(--moss);
+}
+
+.journal-delete-button {
+  color: #9a463d;
+}
+
+.journal-cancel-button {
+  color: #65746b;
+}
+
+.journal-edit-button:disabled,
+.journal-delete-button:disabled,
+.journal-cancel-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.journal-delete-confirmation {
+  margin-top: 16px;
+  border-top: 1px solid #e6eae3;
+  padding-top: 12px;
+}
+
+.journal-delete-confirmation p {
+  margin: 0 0 8px;
+  color: #762f28;
+  font-size: 11px;
+}
+
+.journal-delete-confirmation button {
+  margin-right: 16px;
+}
+
+@media (max-width: 900px) {
+  .journal-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
