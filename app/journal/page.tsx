@@ -1,10 +1,29 @@
+
 import { AppShell } from "@/app/components/app-shell";
+import { JournalForm } from "@/app/journal/journal-form";
 import { requireUser } from "@/lib/auth/require-user";
+import {
+  getJournalEntries,
+  JournalReadError,
+} from "@/lib/journal/server";
+import type { JournalEntry } from "@/lib/journal/contracts";
 
 export const dynamic = "force-dynamic";
 
 export default async function JournalPage() {
   const user = await requireUser("/journal");
+
+  let entries: JournalEntry[] = [];
+  let loadError: string | null = null;
+
+  try {
+    entries = await getJournalEntries();
+  } catch (error) {
+    loadError =
+      error instanceof JournalReadError
+        ? error.message
+        : "We could not load your journal entries. Please try again.";
+  }
 
   return (
     <AppShell activePage="journal" email={user.email}>
@@ -17,15 +36,11 @@ export default async function JournalPage() {
           </p>
         </div>
       </div>
-      <section className="empty-feature">
-        <p className="eyebrow">A practice in reflection</p>
-        <h2>Your journal is still taking shape.</h2>
-        <p>
-          We’re building a private writing space for your reflections. Your
-          entries will be tied to your account when this feature is ready.
-        </p>
-        <span className="coming-soon">In development</span>
-      </section>
+
+      <JournalForm
+        initialEntries={entries}
+        loadError={loadError}
+      />
     </AppShell>
   );
 }

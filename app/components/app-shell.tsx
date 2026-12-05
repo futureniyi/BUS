@@ -39,7 +39,6 @@ export function AppShell({ activePage, children, email }: AppShellProps) {
               key={item.key}
             >
               {item.label}
-              {item.key === "journal" && <span className="nav-soon">SOON</span>}
             </Link>
           ))}
         </nav>
