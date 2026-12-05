@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { signOut } from "@/app/actions/auth";
 
 type AppShellProps = {
-  activePage: "home" | "check-in" | "journal" | "account";
+  activePage: "home" | "check-in" | "journal" | "reflections" | "account";
   children: ReactNode;
   email?: string;
 };
@@ -12,6 +12,7 @@ const navigation = [
   { href: "/", label: "Overview", key: "home" },
   { href: "/check-in", label: "Daily check-in", key: "check-in" },
   { href: "/journal", label: "Journal", key: "journal" },
+  { href: "/reflections", label: "Guided reflection", key: "reflections" },
 ] as const;
 
 export function AppShell({ activePage, children, email }: AppShellProps) {

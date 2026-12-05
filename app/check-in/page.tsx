@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AppShell } from "@/app/components/app-shell";
 import { requireUser } from "@/lib/auth/require-user";
 import { CheckInReadError, getLatestCheckIn } from "@/lib/check-ins/server";
@@ -32,7 +33,11 @@ export default async function CheckInPage() {
           </p>
         </div>
       </div>
-      <CheckInForm initialLatest={latest} loadError={loadError} />
+      <CheckInForm
+        initialLatest={latest}
+        loadError={loadError}
+        latestSnapshotId={randomUUID()}
+      />
     </AppShell>
   );
 }
