@@ -14,6 +14,7 @@ import { validateCheckInInput } from "@/lib/check-ins/validation";
 type CheckInFormProps = {
   initialLatest: SavedCheckIn | null;
   loadError: { code: string; message: string } | null;
+  latestSnapshotId: string;
 };
 
 function subscribeToTimeZoneChanges() {
@@ -38,11 +39,14 @@ function formatCheckInDate(value: string, timeZone: string) {
   }).format(date);
 }
 
-export function CheckInForm({ initialLatest, loadError }: CheckInFormProps) {
+export function CheckInForm({ initialLatest, loadError, latestSnapshotId }: CheckInFormProps) {
   const router = useRouter();
   const [emotion, setEmotion] = useState("");
   const [note, setNote] = useState("");
-  const [locallySaved, setLocallySaved] = useState<SavedCheckIn | null>(null);
+  const [localSave, setLocalSave] = useState<{
+    record: SavedCheckIn;
+    snapshotId: string;
+  } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const timeZone = useSyncExternalStore(
     subscribeToTimeZoneChanges,
@@ -53,13 +57,11 @@ export function CheckInForm({ initialLatest, loadError }: CheckInFormProps) {
   const [errorMessage, setErrorMessage] = useState("");
   const [fieldErrors, setFieldErrors] = useState<CheckInFieldErrors>({});
 
-  const latest =
-    locallySaved &&
-    (!initialLatest ||
-      Date.parse(locallySaved.created_at) >= Date.parse(initialLatest.created_at))
-      ? locallySaved
-      : initialLatest;
-  const isShowingLocallySaved = locallySaved !== null && latest === locallySaved;
+  // A confirmed save bridges the wait for refreshed server props. Once another
+  // server read arrives, it is authoritative, even when it is empty or failed.
+  const locallySaved = localSave?.snapshotId === latestSnapshotId ? localSave.record : null;
+  const latest = locallySaved ?? initialLatest;
+  const isShowingLocallySaved = locallySaved !== null;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -83,7 +85,7 @@ export function CheckInForm({ initialLatest, loadError }: CheckInFormProps) {
     try {
       const result = await saveCheckIn(validated.data);
       if (result.ok) {
-        setLocallySaved(result.checkIn);
+        setLocalSave({ record: result.checkIn, snapshotId: latestSnapshotId });
         setEmotion("");
         setNote("");
         setSuccessMessage("Your check-in was saved.");
