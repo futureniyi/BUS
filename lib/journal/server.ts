@@ -126,12 +126,13 @@ export async function getJournalEntries(): Promise<JournalEntry[]> {
 
     if (
       error ||
-      (data && data.some((entry) => entry.user_id !== auth.user.id))
+      data === null ||
+      data.some((entry) => entry.user_id !== auth.user.id)
     ) {
       throw new JournalReadError(failure("LOAD_FAILED").error);
     }
 
-    return (data ?? []) as JournalEntry[];
+    return data as JournalEntry[];
   } catch {
     throw new JournalReadError(failure("LOAD_FAILED").error);
   }
