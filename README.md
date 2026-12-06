@@ -35,24 +35,39 @@ We're building Between Us with:
 
 ## Project Status
 
-Between Us is currently under development.
+The integrated application includes Supabase email/password authentication,
+protected routes, Daily Emotional Check-in, Private Journal CRUD, Guided
+Reflection and private reflection history/detail. Journal was merged through
+PR #7 and reflection/check-in refresh work through PR #8. Sprint 4 focuses on
+stabilization, security verification and delivery rather than rebuilding features.
 
-Sprint 1 includes the Next.js interface scaffold and the Supabase PostgreSQL
-schema for profiles, check-ins, and journal entries. Mirian reviewed and approved
-the scaffold changes. Three SQL migrations provide ownership-based Row Level
-Security, required-text validation, and creation/update timestamp protection.
-The developer applied the migrations manually to `between-us-dev`; migration
-history must be reconciled before automated migration deployment.
+Four versioned SQL migrations define profiles, check-ins, journal entries and
+reflections with ownership RLS, validation and timestamp protection. The developer
+reports all four were applied manually to `between-us-dev`. Verify its schema and
+migration ledger before automated deployment; do not blindly replay applied files.
 
-The live two-user API security and timestamp suite passed with exit code 0.
-ESLint, TypeScript, and the Webpack production build passed. See the
-[verification evidence](docs/sprint-1-evidence.md),
-[database setup guide](docs/supabase-setup.md), and
-[final review](docs/sprint-1-final-review.md).
+Current work and verification limits are documented in the
+[Sprint 4 deployment guide](docs/sprint-4-deployment-readiness.md) and
+[shared acceptance checklist](docs/sprint-4-acceptance-checklist.md).
+Historical [Sprint 1 evidence](docs/sprint-1-evidence.md) and
+[reflection evidence](docs/sprint-3-reflections.md) distinguish live user-reported
+results from local mocked/PostgreSQL tests. A merged PR or passing build does not
+prove browser acceptance or deployed authentication. Journal refresh/date fixes
+and combined browser acceptance remain pending.
 
-Authentication, application database integration, and guided reflection remain
-separate implementation work. Sprint 1 database completion does not imply these
-application features are implemented.
+Run safe local checks:
+
+```sh
+npm run lint
+npx tsc --noEmit --incremental false
+npx next build --webpack
+node --test scripts/*.test.mjs
+```
+
+Optional local PostgreSQL tests need the temporary engine configuration in the
+Sprint 4 guide; otherwise they explicitly skip. The normal `npm run build` uses
+Turbopack; Webpack is the verified alternative. No hosted write tests run as part
+of these commands.
 
 ## Privacy Matters
 
@@ -101,20 +116,23 @@ In the Supabase Dashboard for the intended development project:
    Authentication URL Configuration redirect allow list. Add the equivalent
    deployed callback URL when configuring a deployment.
 3. Keep the existing database migrations and Row Level Security policies
-   enabled. No migration or signup trigger is needed: once a session exists,
+   enabled. No additional Auth migration or signup trigger is needed: once a session exists,
    the app creates the authenticated user's own `public.profiles` row under the
-   existing RLS policy. With email confirmation enabled, this happens after
+   existing RLS policy. This is application code, not a database trigger. With
+   email confirmation enabled, this happens after
    the confirmation callback exchanges the code for a session.
 
 Restart `npm run dev` after changing environment variables. Test manually by
 creating an account at `/signup`, confirming the email if requested, signing
 out, and signing back in at `/login`. Invalid credentials display the Supabase
 authentication error. The home page indicates the signed-in email; `/account`,
-`/check-in`, and `/journal` require a valid session and return unauthenticated
+`/check-in`, `/journal`, `/reflections` and its detail pages require a valid
+session and return unauthenticated
 visitors to login. After login, use the logout button and verify a protected
 page redirects back to login. To verify data isolation, test requests with two
-different normal user sessions against `profiles`, `check_ins`, and
-`journal_entries`; each user's queries and writes must remain subject to the
+different normal user sessions against `profiles`, `check_ins`,
+`journal_entries` and `reflections`; each user's queries and writes must remain
+subject to the
 existing RLS policies. Real registration, email delivery, and two-user RLS
 verification require the configured Supabase project and cannot be established
 by a local build alone.

@@ -12,13 +12,22 @@ import type {
   JournalSubmissionResult,
 } from "@/lib/journal/contracts";
 
+function refreshJournal() {
+  try {
+    revalidatePath("/journal");
+  } catch {
+    // The mutation is already confirmed. Preserve success so callers do not
+    // retry a completed write. The existing Journal UI also calls router.refresh.
+  }
+}
+
 export async function saveJournalEntry(
   input: unknown,
 ): Promise<JournalSubmissionResult> {
   const result = await createJournalEntry(input);
 
   if (result.ok) {
-    revalidatePath("/journal");
+    refreshJournal();
   }
 
   return result;
@@ -31,7 +40,7 @@ export async function editJournalEntry(
   const result = await updateJournalEntry(entryId, input);
 
   if (result.ok) {
-    revalidatePath("/journal");
+    refreshJournal();
   }
 
   return result;
@@ -43,7 +52,7 @@ export async function removeJournalEntry(
   const result = await deleteJournalEntry(entryId);
 
   if (result.ok) {
-    revalidatePath("/journal");
+    refreshJournal();
   }
 
   return result;

@@ -1,124 +1,106 @@
-# BUS development database
+# BUS database and Supabase setup
 
-Sprint 1 database implementation is complete in `between-us-dev`. The developer
-applied all three SQL migrations manually and completed the live API security and
-timestamp tests with exit code 0. These files document the setup and repeatable
-verification; they do not implement authentication or an application client.
+BUS uses Supabase Auth and PostgreSQL through the existing cookie-aware clients
+in `lib/supabase/client.ts`, `lib/supabase/server.ts` and `proxy.ts`.
+Authentication pages and backend operations reuse those helpers. Do not introduce
+a second session/client implementation for Sprint 4.
 
-**Migration history must be reconciled before automated migration deployment.**
-Manual SQL Editor execution does not register CLI migration history. Do not replay
-the applied migrations with `db push` or reset the remote database.
+The developer reports all four migrations were manually applied to
+`between-us-dev`. Historical API tests on the original three tables passed with
+exit code 0, including timestamp protection; reflection browser persistence,
+validation and two-user privacy were subsequently reported successful.
+These are historical/developer-reported results. Today's hosted schema, policy
+configuration and migration ledger still require read-only verification.
 
-## Schema
+## Schema and grants
 
-| Table | Ownership | Data |
-| --- | --- | --- |
-| `public.profiles` | `id` references `auth.users.id` | Optional display name; creation time |
-| `public.check_ins` | Required `user_id` references `auth.users.id` | Required emotion; optional note; creation time |
-| `public.journal_entries` | Required `user_id` references `auth.users.id` | Optional title; required content; creation and update times |
+| Table | Ownership | Content | Authenticated access |
+| --- | --- | --- | --- |
+| `profiles` | `id` -> `auth.users.id` | Optional display name; creation time | Own CRUD |
+| `check_ins` | `user_id` -> `auth.users.id` | Required emotion; optional note; creation time | Own CRUD |
+| `journal_entries` | `user_id` -> `auth.users.id` | Optional title; required content; creation/update times | Own CRUD |
+| `reflections` | `user_id` -> `auth.users.id` | Situation, facts, assumptions; optional perspective/next step; version/time | Own SELECT and restricted INSERT |
 
-All timestamps use `timestamptz` and default to `now()`. Check-in and journal IDs
-default to `gen_random_uuid()`. Profiles use the existing Auth user's UUID; no
-signup trigger or automatic profile creation is included. The authentication
-owner can explicitly insert a profile after signup. Check-ins and journals do not
-require a profile row first.
+All tables enable RLS and revoke anonymous table access. Auth-user FKs cascade on
+delete. Only dedicated approved environments should be used for destructive
+account-deletion testing. Administrator/service roles are privileged and do not
+demonstrate end-user isolation.
 
-Migrations 1/2 reject empty strings and strings containing only ordinary spaces.
-Applied migration 3 extends this to standard-whitespace-only text and protects
-`created_at` from changes after insertion. See
-[migration 3 validation](migration-3-validation.md) for behavior and repeatable tests.
-Emotions remain free text until the team agrees on a vocabulary. Optional text can
-be NULL. There is no one-check-in-per-day constraint. Both entry tables have an
-index on `(user_id, created_at DESC)`; primary keys already have unique indexes.
-Deleting an Auth user cascades to all three tables. Deleting a profile alone does
-not delete that user's check-ins or journal entries.
+The first three tables have ownership policies for SELECT/INSERT/UPDATE/DELETE;
+UPDATE checks both old and new ownership. Their creation-time triggers reject
+changes after insertion, but initial direct API timestamps remain client-suppliable.
+Journal `updated_at` uses transaction time (`now()`), so updates inside one
+transaction can share a timestamp. Reflection clients can insert only ownership
+and answer columns, and cannot override generated ID/time/version or update/delete
+completed reflections. Whole-table INSERT can correctly be false for reflections:
+inspect column grants, not just table grants.
 
-The journal update trigger sets `updated_at` on every update. `now()` is the
-transaction timestamp, so changes within one transaction may have identical times.
-It runs with caller privileges and an empty search path, without elevated access.
+Required emotion, journal content and reflection situation/facts/assumptions must
+contain non-whitespace text. Database text classification follows PostgreSQL's
+POSIX whitespace behaviour. Optional text remains nullable. UI-specific emotion
+choices and Journal length limits are application validation, not additional
+database constraints. There is no one-check-in-per-day constraint.
 
-## Environment setup
+Profiles are created by application code after signup/confirmation when a session
+exists, not an automatic Auth trigger. Check-ins, journals and reflections reference
+Auth users and do not require a profile row first.
 
-From the repository root:
+## Environment
 
-```sh
-cp .env.example .env.local
-```
-
-In the Supabase Dashboard, select **between-us-dev**. Copy its project URL and
-publishable API key from the project's connection/API settings into `.env.local`:
+Create `.env.local` from `.env.example` only if it does not already exist; do not
+overwrite an existing configuration. Supply:
 
 ```dotenv
 NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
 ```
 
-The project reference is the identifier in the URL, not the display name
-`between-us-dev`. Do not put database passwords, secret API keys, service-role
-keys, or user session tokens in these variables. `NEXT_PUBLIC_` values are exposed
-to the browser. The publishable key identifies the application; user sessions and
-RLS enforce access. `.env.local` is already ignored by Git. Restart the development
-server after changing environment variables.
+The project reference comes from the project URL, not its display name. These
+public variables identify the intended project; verified sessions plus grants/RLS
+protect data. Never use database passwords, secret/service-role keys or access
+tokens here. `.env.local` is ignored by Git. Restart development after environment
+changes and rebuild/redeploy hosting after public-variable changes.
 
-These variables alone do not connect the application. The authentication owner
-should choose the shared Supabase client helpers and dependencies. No parallel
-client or session implementation is introduced by this database work.
+Supabase Auth must allow the intended callback origin at `/auth/confirm`, with a
+suitable Site URL. The application confirms PKCE authorization codes, not arbitrary
+email token formats. See the preview checklist for hosted callback verification.
 
-## Migration workflow for new environments and future changes
+## Migrations and read-only verification
 
-Use the Supabase CLI workflow so migration history stays aligned with Git.
-Install the CLI using the [official installation instructions](https://supabase.com/docs/guides/local-development/cli/getting-started).
-This repository currently contains migrations only, without `supabase/config.toml`.
+Repository versions:
 
-1. Coordinate the target and timing with your teammate. Inspect the remote public
-   schema and migration history first. If any of these tables or the trigger
-   function already exist, stop and reconcile them; these migrations intentionally
-   fail on duplicate objects rather than silently accepting a different schema.
-   Existing remote work may need a coordinated baseline before these migrations.
-2. Initialize the local CLI configuration and authenticate:
+1. `20261116000100_create_bus_tables.sql`
+2. `20261116000200_secure_bus_tables.sql`
+3. `20261116000300_strengthen_validation_and_timestamps.sql`
+4. `20261205000100_create_reflections.sql`
 
-   ```sh
-   supabase init
-   supabase login
-   supabase link --project-ref YOUR_PROJECT_REF
-   supabase migration list
-   supabase db push --dry-run
-   ```
+**Manual SQL Editor application does not by itself reconcile CLI migration
+history.** First inspect the intended project's catalogs using
+`supabase/tests/sprint4_read_only_audit.sql`. If the ledger exists, run
+`supabase/tests/sprint4_read_only_migration_ledger.sql`. Both contain only SELECTs.
+The [Sprint 4 guide](sprint-4-deployment-readiness.md) explains expected outputs,
+column-grant interpretation and what to do when inspection is unavailable.
 
-   Review generated CLI files before committing them, and keep local CLI caches
-   and credentials out of Git. Use interactive credential prompts rather than
-   placing passwords in command lines or committed files. Confirm the linked
-   project really is `between-us-dev`. The dry run lists pending migrations; it
-   does not prove SQL validity or policy behavior.
-3. Once remote application is approved, run:
+Before any automated deployment, compare ledger versions AND actual schema with
+all four files. Missing/extra versions or drift require a reviewed reconciliation
+plan and explicit approval for remote changes. Do not reapply old migrations,
+reset the remote database, or repair history simply because a version is missing.
+Do not edit applied migrations; future schema changes need new migrations.
 
-   ```sh
-   supabase db push
-   supabase migration list
-   ```
+A fresh target database needs the four reviewed migrations in order through an
+approved workflow. This repository does not currently include Supabase CLI
+configuration. CLI initialization/linking/deployment is separate operational work;
+none is executed by these verification scripts.
 
-   For a new database this applies all three migration files in timestamp order.
-   All three already exist in the current development database, so reconcile
-   recorded history before using this workflow there; none should be replayed.
-   All use transactions. The first
-   migration immediately enables RLS and removes client privileges, so a failure
-   before the second leaves the tables closed to client access.
-4. Verify the schema and run the tests in
-   [database-security-tests.md](database-security-tests.md).
+## Testing and connection verification
 
-Do not run a remote database reset. The Sprint 1 migrations were applied through
-SQL Editor; reconcile their history before any `db push`. Dashboard execution does
-not maintain CLI migration history. After migrations are applied and shared, use new migration files for
-changes instead of rewriting applied versions.
+See the [Sprint 4 local test commands and preview checklist](sprint-4-deployment-readiness.md)
+and [shared browser acceptance checklist](sprint-4-acceptance-checklist.md).
+Local PGlite tests create only disposable synthetic users/roles and data; they do
+not connect to Supabase or certify hosted Data API configuration.
 
-For an optional isolated rehearsal, initialize the CLI, install Docker, run
-`supabase start`, then `supabase db reset` **without any remote/linked flag**.
-The default reset rebuilds the local database and destroys its existing local
-data. Use only a disposable local database. Run the security tests there too.
-
-## Test the connection without changing the app
-
-After applying migrations, use an API client such as Postman with:
+An authenticated read through the app can demonstrate connectivity; an empty
+result alone does not prove privacy. For manually approved read-only API checks:
 
 ```text
 GET https://YOUR_PROJECT_REF.supabase.co/rest/v1/check_ins?select=id&limit=1
@@ -126,32 +108,10 @@ apikey: YOUR_SUPABASE_PUBLISHABLE_KEY
 Authorization: Bearer USER_ACCESS_TOKEN
 ```
 
-Obtain a normal signed-in user's access token through the team's existing auth
-flow or an approved test session. Keep it private and out of screenshots, logs,
-and Git. A successful request returns HTTP 200 with an array; `[]` is expected
-when the user has no rows. This verifies API/database access as that user, not
-complete isolation. Run the full security checklist next.
+Keep tokens private. For anonymous requests omit Authorization; access denial is
+expected. Never use the publishable key as a bearer token. Review Data API exposed
+schemas/custom permissions if legitimate reads fail; do not disable RLS.
 
-For a logged-out request, omit `Authorization` entirely. A permission error is
-expected because anonymous table privileges are revoked. Never send the
-publishable key as a bearer token. If requests fail, check the target URL/key,
-session expiry, migration status, and whether `public` is exposed in Data API
-settings. Do not disable RLS to troubleshoot.
-
-## Security boundary
-
-Authenticated clients receive only SELECT, INSERT, UPDATE, and DELETE privileges.
-Each table has four ownership policies. SELECT/DELETE check existing ownership;
-INSERT checks new ownership; UPDATE checks both, preventing ownership transfer.
-Anonymous clients and PUBLIC receive no table privileges. No policy grants public
-access. Database administrators and service-role/secret-key clients can bypass
-RLS, so administrator queries cannot demonstrate end-user isolation. Supabase
-anonymous Auth sessions, if enabled, use the authenticated role and can access
-their own records; this setup does not change that Auth setting.
-
-## References
-
-- [Supabase migrations](https://supabase.com/docs/guides/local-development/database-migrations)
-- [Supabase CLI reference](https://supabase.com/docs/reference/cli/introduction)
-- [Row Level Security](https://supabase.com/docs/guides/database/postgres/row-level-security)
-- [API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+`verify-database.mjs --run`, `verify-check-ins.mjs --run` and rollback SQL fixture
+suites perform writes and require separate approval. They are not the read-only
+audit. Use dedicated development users only and preserve sanitized evidence.
