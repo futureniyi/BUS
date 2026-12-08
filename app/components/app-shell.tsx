@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { signOut } from "@/app/actions/auth";
 
 type AppShellProps = {
-  activePage: "home" | "check-in" | "journal" | "reflections" | "account";
+  activePage: "home" | "check-in" | "journal" | "reflections" | "simulator" | "account";
   children: ReactNode;
   email?: string;
 };
@@ -13,6 +13,7 @@ const navigation = [
   { href: "/check-in", label: "Daily check-in", key: "check-in" },
   { href: "/journal", label: "Journal", key: "journal" },
   { href: "/reflections", label: "Guided reflection", key: "reflections" },
+  { href: "/simulator", label: "Relationship practice", key: "simulator" },
 ] as const;
 
 export function AppShell({ activePage, children, email }: AppShellProps) {
@@ -86,7 +87,7 @@ export function AppShell({ activePage, children, email }: AppShellProps) {
         <main className="workspace-content">{children}</main>
       </div>
 
-      <nav aria-label="Mobile navigation" className="workspace-mobile-nav">
+      <nav aria-label="Mobile navigation" className="workspace-mobile-nav" style={{ overflowX: "auto", justifyContent: "safe space-around" }}>
         {navigation.map((item) => (
           <Link
             aria-current={activePage === item.key ? "page" : undefined}
@@ -94,7 +95,7 @@ export function AppShell({ activePage, children, email }: AppShellProps) {
             href={item.href}
             key={item.key}
           >
-            {item.label}
+            {item.key === "simulator" ? "Practice" : item.label}
           </Link>
         ))}
         {email && (
