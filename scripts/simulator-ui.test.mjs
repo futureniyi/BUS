@@ -47,7 +47,7 @@ test('simulator requires consent in UI and explains processing, retention and bo
 });
 test('start sends explicit consent, displays opening, stores only opaque resume ID and supports deletion',async()=>{
   const h=harness();await h.action('Start practice',{session:h.session});
-  assert.deepEqual(h.calls[0],{action:'start',mode:'quiz',consent:true});
+  assert.deepEqual(h.calls[0],{action:'start',mode:'quiz',consent:true,scenario:'feeling-ignored'});
   assert.equal(find(h.render(),'meter').props.value,50);assert(text(h.render()).includes('I know I barely replied'));
   assert.equal([...h.storage.values()][0],h.session.id);
   assert(![...h.storage.values()].some(v=>v.includes('barely')));
@@ -129,4 +129,22 @@ test('testing allowance is visible only when supplied by the development server'
   assert(development.includes('Development testing: practice starts are unlimited'));
   assert(development.includes('Twenty attempted turns'));assert(development.includes('shared API budget'));
   assert(!development.includes('Up to three starts'));
+});
+test('six scenarios are selectable, changing one resets consent and start sends the selection',async()=>{
+  const h=harness();const cards=elements(h.render()).filter(n=>n.type==='input'&&n.props.name==='scenario');assert.equal(cards.length,6);
+  elements(h.render()).find(n=>n.type==='input'&&n.props.type==='checkbox').props.onChange({target:{checked:true}});assert.equal(h.button('Start practice').props.disabled,false);
+  cards.find(n=>n.props.value==='sharing-a-win').props.onChange();assert.equal(h.button('Start practice').props.disabled,true);assert(text(h.render()).includes('personal achievement'));
+  await h.action('Start practice',{session:h.session});assert.equal(h.calls[0].scenario,'sharing-a-win');
+});
+test('deep-linked scenario previews and resumed sessions keep their own opening and choices',async()=>{
+  const h=harness({initialScenario:'meeting-family'});assert(text(h.render()).includes('dinner'));assert(!text(h.render()).includes('several days of sparse replies'));
+  const state={version:1,scenarioId:'dealing-with-an-ex',turns:[],climate:{trust:55,communication:45,tension:50,repair:50}};
+  await h.action('Start practice',{session:{...h.session,state}});assert(text(h.render()).includes('My ex messaged about picking up a box'));
+  assert(!text(h.render()).includes('I know I barely replied'));assert.equal(elements(h.render()).filter(n=>n.type==='input'&&n.props.name==='scenario').length,0);
+  const choices=elements(h.render()).filter(n=>n.type==='input'&&n.props.name==='answer');assert(choices.every(n=>n.props.value.startsWith('dealing-with-an-ex:')));
+  await h.action('End and delete practice',{deleted:true});assert(elements(h.render()).find(n=>n.type==='input'&&n.props.value==='dealing-with-an-ex').props.checked);
+});
+test('approved development allowance displays forty attempted turns and the two-dollar shared cap',()=>{
+  const view=text(harness({unlimitedStarts:true,testingBudgetCents:200}).render());
+  assert(view.includes('40 attempted turns'));assert(view.includes('$2.00'));assert(!view.includes('Twenty attempted turns'));
 });

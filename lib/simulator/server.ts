@@ -5,16 +5,20 @@ import { type Input, answerFor } from './input';
 import { advance, completion, validateState } from './engine';
 import { generateTurn } from './openai';
 import { ProviderFailure } from './provider-error';
-import { choicesFor, type Mode, type Session } from './contracts';
-import { developmentUnlimitedStarts } from './limits';
+import { choicesFor, createInitialState, type Mode, type Session } from './contracts';
+import { developmentBudgetOverride, developmentUnlimitedStarts } from './limits';
+import { DEFAULT_SCENARIO, getScenario, type ScenarioId } from './scenarios';
 
 export class SimulatorError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 export function configuration() {
-  const budget = Number(process.env.SIMULATOR_DAILY_BUDGET_CENTS ?? '100');
+  let testingBudget: number | undefined;
+  try { testingBudget = developmentBudgetOverride(); } catch { throw new SimulatorError(503, 'The local testing budget is invalid.'); }
+  const budget = testingBudget ?? Number(process.env.SIMULATOR_DAILY_BUDGET_CENTS ?? '100');
   if (!process.env.OPENAI_API_KEY || !process.env.SUPABASE_SERVICE_ROLE_KEY || !Number.isInteger(budget) || budget < 5 || budget > 10000) throw new SimulatorError(503, 'The simulator is not configured yet.');
-  return { dailyCalls: Math.floor(budget / 5) };
+  const dailyCalls = Math.floor(budget / 5);
+  return { dailyCalls, userDailyCalls: testingBudget === undefined ? 20 : dailyCalls, budgetCents: budget, testing: testingBudget !== undefined };
 }
 function adminClient() {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY) throw new SimulatorError(503, 'The simulator is not configured yet.');
@@ -25,10 +29,41 @@ function publicSession(row: { id: string; mode: Mode; state: unknown }): Session
   if (!['quiz', 'custom'].includes(row.mode)) throw Error('Invalid mode');
   return { id: row.id, mode: row.mode, state: validateState(row.state) };
 }
+async function initialiseScenario(db: ReturnType<typeof adminClient>, userId: string, row: { id: string; mode: Mode; state: unknown }, scenarioId: ScenarioId) {
+  // Legacy/default starts already have the right database-generated state.
+  if (scenarioId === DEFAULT_SCENARIO) return publicSession(row);
+  const { data, error } = await db.from('simulator_sessions').update({ state: createInitialState(scenarioId) })
+    .eq('id', row.id).eq('user_id', userId).eq('turn_count', 0).is('claim', null)
+    .select('id,mode,state').maybeSingle();
+  if (error || !data) throw new SimulatorError(503, 'Could not initialise this scenario. Please start a new practice.');
+  const session = publicSession(data);
+  if (session.state.scenarioId !== scenarioId || session.state.turns.length !== 0) throw new SimulatorError(503, 'Could not confirm this scenario. Please start a new practice.');
+  return session;
+}
+async function quotaMessage(db: ReturnType<typeof adminClient>, userId: string, limits: ReturnType<typeof configuration>, reason: string) {
+  const shared = `The simulator’s $${(limits.budgetCents / 100).toFixed(2)} shared daily API allowance (${limits.dailyCalls} reserved attempts) is used up. It resets at 00:00 UTC.`;
+  const personal = `You have used your ${limits.userDailyCalls} attempted turns for today. Your allowance resets at 00:00 UTC.`;
+  const cooldown = 'Please wait at least three seconds between turn attempts, then reload this practice before retrying.';
+  if (reason.includes('shared daily')) return shared;
+  if (reason.includes('user daily')) return personal;
+  if (reason.includes('cooldown')) return cooldown;
+  // The original production RPC has one generic quota error. Inspect counts
+  // only after rejection; never read or return anybody's conversation content.
+  try {
+    const day = new Date(); day.setUTCHours(0, 0, 0, 0);
+    const global = await db.from('simulator_usage').select('*', { count: 'exact', head: true }).eq('kind', 'turn').gte('created_at', day.toISOString());
+    if (!global.error && global.count !== null && global.count >= limits.dailyCalls) return shared;
+    const own = await db.from('simulator_usage').select('*', { count: 'exact', head: true }).eq('user_id', userId).eq('kind', 'turn').gte('created_at', day.toISOString());
+    if (!own.error && own.count !== null && own.count >= limits.userDailyCalls) return personal;
+    if (!global.error && !own.error && typeof global.count === 'number' && typeof own.count === 'number') return cooldown;
+  } catch { /* Keep diagnostics from masking the original rejection. */ }
+  return 'The simulator quota or cooldown blocked this turn. Reload this practice before retrying.';
+}
 export async function execute(userId: string, input: Input) {
   const db = adminClient();
   if (input.action === 'start') {
     configuration();
+    const scenarioId = getScenario(input.scenario).id;
     // Opportunistic physical cleanup. Expired sessions are already inaccessible.
     const cleanup = await db.from('simulator_sessions').delete().lt('expires_at', new Date().toISOString());
     if (cleanup.error) throw new SimulatorError(503, 'The simulator is temporarily unavailable.');
@@ -40,14 +75,14 @@ export async function execute(userId: string, input: Input) {
       const created = await db.from('simulator_sessions').insert({ user_id: userId, mode: input.mode })
         .select('id,mode,state').maybeSingle();
       if (created.error || !created.data) throw new SimulatorError(503, 'Could not start this testing practice. Please retry.');
-      return { session: publicSession(created.data) };
+      return { session: await initialiseScenario(db, userId, created.data, scenarioId) };
     }
     const { data, error } = await db.rpc('simulator_start', { p_user: userId, p_mode: input.mode });
     if (error || !data?.[0]) {
       if (error?.message.includes('quota')) throw new SimulatorError(429, 'You can start three practices per UTC day. Try again tomorrow.');
       throw new SimulatorError(503, 'The simulator is temporarily unavailable.');
     }
-    return { session: publicSession(data[0]) };
+    return { session: await initialiseScenario(db, userId, data[0], scenarioId) };
   }
   if (input.action === 'delete') {
     const { error } = await db.from('simulator_sessions').delete().eq('id', input.id).eq('user_id', userId);
@@ -59,14 +94,16 @@ export async function execute(userId: string, input: Input) {
   if (!row) throw new SimulatorError(404, 'This practice is unavailable or has expired.');
   const session = publicSession(row);
   if (input.action === 'load') return { session };
-  const { dailyCalls } = configuration();
+  const limits = configuration();
+  const { dailyCalls } = limits;
   if (session.state.turns.length !== row.turn_count || row.turn_count !== input.expected || row.turn_count >= 5 || completion(session.state)) throw new SimulatorError(409, 'This practice has changed. Reload it before continuing.');
   let answer: string;
   try { answer = answerFor(session.mode, input.answer, session.state); }
   catch { throw new SimulatorError(400, 'These response options have changed. Reload this practice and choose a current response.'); }
-  const { data: claim, error: claimError } = await db.rpc('simulator_claim', { p_user: userId, p_session: input.id, p_expected: input.expected, p_daily_calls: dailyCalls });
+  const { data: claim, error: claimError } = await db.rpc(limits.testing ? 'simulator_claim_testing' : 'simulator_claim', { p_user: userId, p_session: input.id, p_expected: input.expected, p_daily_calls: dailyCalls });
   if (claimError || typeof claim !== 'string') {
-    if (claimError?.message.includes('quota')) throw new SimulatorError(429, 'Practice limit reached. Wait a few seconds or try again tomorrow.');
+    if (limits.testing && ['PGRST202', '42883'].includes(claimError?.code ?? '')) throw new SimulatorError(503, 'Local testing quota setup is incomplete. Apply the testing-quota migration in your development Supabase project, then reload.');
+    if (claimError?.message.includes('quota')) throw new SimulatorError(429, await quotaMessage(db, userId, limits, claimError.message));
     if (claimError?.message.includes('stale')) throw new SimulatorError(409, 'This turn is busy or has changed. Reload before continuing.');
     throw new SimulatorError(503, 'The simulator is temporarily unavailable.');
   }

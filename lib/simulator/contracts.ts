@@ -1,3 +1,4 @@
+import { DEFAULT_SCENARIO, getScenario, type ScenarioId } from './scenarios';
 export const MODES = ['quiz', 'custom'] as const;
 export type Mode = typeof MODES[number];
 export const USER_ACTIONS = ['open', 'boundary', 'appease', 'avoid', 'attack', 'separate', 'close'] as const;
@@ -23,23 +24,20 @@ export type Turn = {
   // Absent only on records created before evidence-backed completion.
   signals?: Signals;
 };
-export type State = { version: 1; turns: Turn[]; climate: Climate };
+export type State = { scenarioId?: ScenarioId; version: 1; turns: Turn[]; climate: Climate };
 export type Session = { id: string; mode: Mode; state: State };
 export const PROFILE = {
   name: 'Alex',
   description: 'Warm, practical and loyal; brief when stressed. Alex often retreats into work and assumes silence is understood. Criticism about reliability triggers defensiveness. Alex can listen, apologise and negotiate, but needs time and does not always follow through.',
   opening: 'I know I barely replied this week. Work has been a lot. When you said you felt ignored, it sounded like nothing I do is enough. Can we talk about this?',
 };
-export const CHOICES = [
-  { id: 'open', text: 'I missed hearing from you. What happened this week, and what contact feels realistic for both of us?' },
-  { id: 'boundary', text: 'I understand work is busy. I need reliable communication; if you need space, please tell me instead of disappearing.' },
-  { id: 'appease', text: 'It’s fine. I’ll stop bringing it up so you don’t have to worry about me.' },
-  { id: 'avoid', text: 'I don’t want to talk about this right now. Let’s leave it.' },
-  { id: 'attack', text: 'You always have an excuse. If you cared about me, you would make time.' },
-  { id: 'separate', text: 'This pattern isn’t working for me. I want to end the relationship respectfully.' },
-] as const;
-export const INITIAL_STATE: State = { version: 1, turns: [], climate: { trust: 50, communication: 40, tension: 55, repair: 45 } };
-export const OUTCOMES = ['Constructive resolution', 'Partial repair', 'Fractured relationship', 'Relationship breakdown', 'Healthy separation', 'Unresolved tension'] as const;
+export const CHOICES = getScenario().quiz.opening;
+export const INITIAL_STATE: State = { version: 1, turns: [], climate: { ...getScenario().initialClimate } };
+export function createInitialState(scenarioId: ScenarioId): State {
+  return { version: 1, scenarioId: getScenario(scenarioId).id, turns: [], climate: { ...getScenario(scenarioId).initialClimate } };
+}
+export function initialClimateFor(state: State): Climate { return getScenario(state.scenarioId).initialClimate; }
+export const OUTCOMES = ['Constructive resolution', 'Partial repair', 'Fractured relationship', 'Relationship breakdown', 'Healthy separation', 'Unresolved tension', 'Shared celebration', 'Positive connection'] as const;
 
 export type QuizChoice = { id: string; text: string; action: UserAction };
 
@@ -47,42 +45,34 @@ export type QuizChoice = { id: string; text: string; action: UserAction };
 // browser text. The same state produces the same choices on load or retry.
 export function choicesFor(state: State): QuizChoice[] {
   const turn = state.turns.length;
-  if (turn === 0) return CHOICES.map(choice => ({ ...choice, action: quizAction(choice.id)! }));
+  const scenario = getScenario(state.scenarioId);
+  const prefix = scenario.id === DEFAULT_SCENARIO ? '' : `${scenario.id}:`;
+  if (turn === 0) return scenario.quiz.opening.map(choice => ({ text: choice.text, id: `${prefix}${choice.id}`, action: choice.id }));
   if (turn >= 5) return [];
   const last = state.turns[turn - 1];
   const stage = turn - 1;
   const proposed = last.partnerAction === 'compromise';
   const frames: Record<PartnerAction, { open: string; boundary: string }> = {
-    listen: { open: 'You’ve heard how the silence affected me.', boundary: 'Being heard matters; I also need something to change.' },
+    listen: { open: scenario.quiz.listened, boundary: scenario.id === 'sharing-a-win' ? 'I appreciate your attention. I want room to enjoy this moment.' : 'Being heard matters; I also need something to change.' },
     apologise: { open: 'I appreciate you taking responsibility.', boundary: 'I hear the apology. Follow-through matters more to me now.' },
     compromise: { open: 'I’m considering your proposal.', boundary: 'Any plan needs to work for both of us, including on busy days.' },
-    deflect: { open: 'I hear the pressure you’re under, but my concern still feels unanswered.', boundary: 'I don’t want my need for contact brushed aside.' },
+    deflect: { open: 'I hear the pressure you’re under, but my concern still feels unanswered.', boundary: `I don’t want ${scenario.quiz.concern} brushed aside.` },
     dismiss: { open: 'My feelings still matter even if you see this differently.', boundary: 'I need this conversation to stay respectful.' },
     withdraw: { open: 'I hear that you want some distance.', boundary: 'I can respect space, but I can’t keep guessing when we’ll reconnect.' },
     accept_separation: { open: 'I want to be clear about what we’re each choosing.', boundary: 'Please keep my decision and my boundaries separate from ending this conversation.' },
-    close: { open: 'Before we leave this here, I want to clarify what remains unresolved.', boundary: 'Stopping this conversation doesn’t erase the need I raised.' },
+    close: { open: scenario.id === 'sharing-a-win' ? 'Before we finish, I want to share what this moment meant to me.' : 'Before we leave this here, I want to clarify what remains unresolved.', boundary: scenario.id === 'sharing-a-win' ? 'Making space for good news matters to me.' : 'Stopping this conversation doesn’t erase the need I raised.' },
   };
   const frame = frames[last.partnerAction];
   const questions = proposed ? [
-    'What would that look like on a day when work runs late?',
+    'How would that work on a difficult day for either of us?',
     'Which part of that proposal can you realistically keep, and what should we adjust?',
     'How would we let each other know if the plan stops working?',
     'What is the smallest commitment we can both actually keep?',
-  ] : [
-    'What is one realistic way we could stay in contact?',
-    'What do you need from me, and what can you offer in return?',
-    'Is there a concrete next step we can both agree to?',
-    'Is there one workable change here, or are our needs still too different?',
-  ];
-  const boundary = [
-    'I need a clear answer about what you can manage.',
-    'I’m willing to be flexible about timing, but not to pretend the silence is fine.',
-    'I need us to name what will change, rather than repeat the same reassurance.',
-    'If we cannot find a workable change, I need to reconsider what I can accept.',
-  ];
+  ] : scenario.quiz.questions;
+  const boundary = scenario.quiz.boundaries;
   const appease = [
     'I’ll drop what I asked for if that makes this easier for you.',
-    'Forget my need for more contact. I’ll fit around whatever you want.',
+    'Forget what I asked for. I’ll fit around whatever you want.',
     'We can call this fixed even if nothing changes for me.',
     'I’ll say I’m okay with things as they are so we can stop disagreeing.',
   ];
@@ -131,7 +121,7 @@ export function choicesFor(state: State): QuizChoice[] {
     { key: 'close', action: 'close', text: close[stage] },
     { key: 'pause', action: 'boundary', text: pause[stage] },
   ];
-  return entries.map(({ key, ...choice }) => ({ ...choice, id: `${turn}:${last.partnerAction}:${key}` }));
+  return entries.map(({ key, ...choice }) => ({ ...choice, id: `${prefix}${turn}:${last.partnerAction}:${key}` }));
 }
 export function quizAction(id: string): UserAction | undefined {
   if (id === 'pause') return 'boundary';

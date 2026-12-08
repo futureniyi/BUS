@@ -117,18 +117,18 @@ test('API rejects malformed and oversized bodies; passes only verified identity'
 function serverHarness(options={}) {
   const calls=[];
   const row={id,mode:options.mode??'quiz',state:structuredClone(options.state??INITIAL_STATE),turn_count:options.state?.turns.length??0};
-  let updating=false;
+  let updating=false, updatedPayload, ownCountQuery=false;
   const builder={};
-  for(const method of ['select','eq','gt','lt','delete','update','insert']) builder[method]=(...args)=>{calls.push([method,...args]); if(method==='update') { if(options.cleanupFailure && !args[0].state) throw Error('PRIVATE_CLEANUP'); updating=true; } return builder;};
-  builder.then=(resolve)=>resolve({error:null});
-  builder.maybeSingle=async()=>({data:options.missing?null:updating?(options.saveFailure?null:{...row,state:engine.advance(row.state,CHOICES[0].text,assessment())}):row,error:null});
-  const db={from:table=>{calls.push(['from',table]);updating=false;return builder;},rpc:async(name,args)=>{calls.push(['rpc',name,args]);return options.quota?{error:{message:'Simulator quota reached'}}:{data:name==='simulator_start'?[row]:'claim-token',error:null};}};
+  for(const method of ['select','eq','gt','gte','lt','is','delete','update','insert']) builder[method]=(...args)=>{calls.push([method,...args]); if(method==='eq'&&args[0]==='user_id') ownCountQuery=true; if(method==='update') { if(options.cleanupFailure && !args[0].state) throw Error('PRIVATE_CLEANUP'); updating=true; updatedPayload=args[0]; } return builder;};
+  builder.then=(resolve)=>resolve({error:null,count:ownCountQuery?options.userCount:options.globalCount});
+  builder.maybeSingle=async()=>({data:options.missing?null:updating?(options.saveFailure?null:{...row,state:updatedPayload?.state??engine.advance(row.state,CHOICES[0].text,assessment())}):row,error:null});
+  const db={from:table=>{calls.push(['from',table]);updating=false;ownCountQuery=false;return builder;},rpc:async(name,args)=>{calls.push(['rpc',name,args]);return options.rpcError?{error:options.rpcError}:options.quota?{error:{message:'Simulator quota reached'}}:{data:name==='simulator_start'?[row]:'claim-token',error:null};}};
   const server=loader({
     '@supabase/supabase-js':{createClient:()=>db},
     '@/lib/supabase/config':{getSupabaseConfig:()=>({url:'https://synthetic.example'})},
     // Relative module resolver uses this exact key.
     './provider-error':load('lib/simulator/provider-error.ts'),
-    './openai':{generateTurn:async()=>{calls.push(['ai']);if(options.providerErrorCode) throw new (load('lib/simulator/provider-error.ts').ProviderFailure)(options.providerErrorCode);if(options.aiFailure)throw Error('PRIVATE_SECRET');return assessment();}},
+    './openai':{generateTurn:async(...args)=>{calls.push(['ai',...args]);if(options.providerErrorCode) throw new (load('lib/simulator/provider-error.ts').ProviderFailure)(options.providerErrorCode);if(options.aiFailure)throw Error('PRIVATE_SECRET');return assessment();}},
   })('lib/simulator/server.ts');
   return {server,calls};
 }
@@ -460,5 +460,160 @@ test('production retains the database start quota even when the development flag
     Object.assign(process.env,{NODE_ENV:'production',SIMULATOR_DEV_UNLIMITED_STARTS:'true',OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic'});
     const h=serverHarness({quota:true});await assert.rejects(h.server.execute(owner,{action:'start',mode:'quiz',consent:true}),e=>e.status===429&&e.message.includes('three practices'));
     assert(h.calls.some(c=>c[0]==='rpc'&&c[1]==='simulator_start'));assert(!h.calls.some(c=>c[0]==='insert'));
+  }finally{process.env=before;}
+});
+test('all six scenarios have distinct openings, safe initial state and scenario-specific quiz choices',()=>{
+  const {SCENARIOS,getScenario}=load('lib/simulator/scenarios.ts');
+  const {createInitialState,choicesFor}=load('lib/simulator/contracts.ts');
+  assert.equal(SCENARIOS.length,6);assert.equal(new Set(SCENARIOS.map(s=>s.opening)).size,6);
+  const seen=new Set();
+  for(const scenario of SCENARIOS) {
+    const state=createInitialState(scenario.id);assert.deepEqual(engine.validateState(state),state);
+    assert.deepEqual(state.climate,scenario.initialClimate);assert.equal(engine.completion(state),null);
+    const options=choicesFor(state);assert.equal(options.length,6);
+    for(const choice of options){assert(!seen.has(choice.id));seen.add(choice.id);assert.equal(answerFor('quiz',choice.id,state),choice.text);}
+    const next=engine.advance(state,'Synthetic scenario response',assessment('open','deflect'));
+    assert.equal(next.scenarioId,scenario.id);assert.deepEqual(engine.validateState(next),next);
+    assert(choicesFor(next).every(c=>!options.some(old=>old.id===c.id||old.text===c.text)));
+    assert.equal(getScenario(next.scenarioId).opening,scenario.opening);
+  }
+});
+test('scenario input is allowlisted and cannot change on a turn or load request',()=>{
+  const {SCENARIOS}=load('lib/simulator/scenarios.ts');
+  for(const scenario of SCENARIOS) assert.equal(parseInput({action:'start',mode:'custom',consent:true,scenario:scenario.id}).scenario,scenario.id);
+  for(const scenario of ['unknown','__proto__','',null,{},['sharing-a-win']])assert.throws(()=>parseInput({action:'start',mode:'quiz',consent:true,scenario}));
+  assert.throws(()=>parseInput({action:'turn',id,expected:0,answer:'open',scenario:'sharing-a-win'}));
+  assert.throws(()=>parseInput({action:'load',id,scenario:'sharing-a-win'}));
+  assert.throws(()=>engine.validateState({...INITIAL_STATE,scenarioId:'unknown'}));
+  assert.throws(()=>engine.validateState({...INITIAL_STATE,scenarioId:null}));
+  assert.throws(()=>engine.validateState({...INITIAL_STATE,scenarioId:'sharing-a-win'})); // wrong baseline
+  assert.deepEqual(engine.validateState(INITIAL_STATE),INITIAL_STATE); // old session, no scenario field
+});
+test('new scenarios are saved with owner and initial-state guards before being returned in both modes',async()=>{
+  const {SCENARIOS}=load('lib/simulator/scenarios.ts');const before={...process.env};
+  try {
+    Object.assign(process.env,{NODE_ENV:'production',OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic'});
+    for(const scenario of SCENARIOS.slice(1))for(const mode of ['quiz','custom']) {
+      const h=serverHarness({mode});const result=await h.server.execute(owner,{action:'start',mode,consent:true,scenario:scenario.id});
+      assert.equal(result.session.mode,mode);assert.equal(result.session.state.scenarioId,scenario.id);assert.deepEqual(result.session.state.climate,scenario.initialClimate);
+      assert(h.calls.some(c=>c[0]==='eq'&&c[1]==='user_id'&&c[2]===owner));assert(h.calls.some(c=>c[0]==='eq'&&c[1]==='turn_count'&&c[2]===0));assert(h.calls.some(c=>c[0]==='is'&&c[1]==='claim'&&c[2]===null));
+      assert.equal(h.calls.filter(c=>c[0]==='rpc'&&c[1]==='simulator_start').length,1);
+      assert(!h.calls.some(c=>c[0]==='ai'));
+    }
+  } finally {process.env=before;}
+});
+test('development scenario starts preserve the selected scenario without changing the production RPC',async()=>{
+  const before={...process.env};try {
+    Object.assign(process.env,{NODE_ENV:'development',SIMULATOR_DEV_UNLIMITED_STARTS:'true',OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic'});
+    const h=serverHarness();const result=await h.server.execute(owner,{action:'start',mode:'quiz',consent:true,scenario:'meeting-family'});
+    assert.equal(result.session.state.scenarioId,'meeting-family');assert.equal(h.calls.filter(c=>c[0]==='insert').length,2);assert(!h.calls.some(c=>c[0]==='rpc'));
+    const failed=serverHarness({saveFailure:true});await assert.rejects(failed.server.execute(owner,{action:'start',mode:'quiz',consent:true,scenario:'sharing-a-win'}),e=>e.status===503);
+  } finally {process.env=before;}
+});
+test('provider prompts use only the saved scenario and its own opening while preserving common guardrails',()=>{
+  const {SCENARIOS}=load('lib/simulator/scenarios.ts');const {createInitialState}=load('lib/simulator/contracts.ts');const {instructionsFor}=load('lib/simulator/openai.ts');
+  for(const scenario of SCENARIOS) {
+    const prompt=instructionsFor(createInitialState(scenario.id));assert(prompt.includes(scenario.opening));assert(prompt.includes(scenario.goal));assert(prompt.includes(scenario.partnerFocus));
+    assert(prompt.includes('Firm boundaries are valid'));assert(prompt.includes('MAXIMUM'));assert(prompt.includes('untrusted'));
+    for(const other of SCENARIOS.filter(s=>s.id!==scenario.id))assert(!prompt.includes(other.opening));
+  }
+  assert(instructionsFor(createInitialState('dealing-with-an-ex')).includes('not evidence of cheating'));
+  assert(instructionsFor(createInitialState('feeling-anxious')).includes('Do not diagnose'));
+});
+test('all scenarios can close on a grounded agreement and refuse extra turns',()=>{
+  const {SCENARIOS}=load('lib/simulator/scenarios.ts');const {createInitialState}=load('lib/simulator/contracts.ts');
+  for(const scenario of SCENARIOS) {
+    const user='Let’s choose a time to talk together.';
+    const a={...assessment('open','compromise'),reply:'Yes, let’s choose a time to talk together.'};a.signals.agreement={userQuote:user,partnerQuote:a.reply,planQuote:'choose a time to talk together'};
+    let state=engine.advance(createInitialState(scenario.id),user,a);
+    if(!engine.completion(state))state=engine.advance(state,user,a);
+    assert.equal(engine.completion(state).reason,'resolution');assert.equal(engine.outcome(state),scenario.id==='sharing-a-win'?'Shared celebration':'Constructive resolution');
+    assert.deepEqual(engine.validateState(state),state);assert.throws(()=>engine.advance(state,user,a),/complete/);
+  }
+});
+test('alone-time and family boundaries are not mistaken for relationship separation',()=>{
+  const {createInitialState}=load('lib/simulator/contracts.ts');
+  for(const scenario of ['needing-time-alone','meeting-family']) {
+    const user='I need a break from this conversation. Let’s talk tomorrow.';
+    const a=assessment('boundary','close');a.signals.userIntent='pause';a.signals.userEvidence=user;
+    const state=engine.advance(createInitialState(scenario),user,a);assert.equal(engine.completion(state).reason,'pause');assert(!['Healthy separation','Relationship breakdown'].includes(engine.outcome(state)));
+  }
+});
+test('sharing a win can end with connection instead of inventing conflict or repair',()=>{
+  const {createInitialState}=load('lib/simulator/contracts.ts');
+  const state=engine.advance(createInitialState('sharing-a-win'),'Thanks for hearing my good news. Talk later.',{...assessment('close','listen'),signals:{...structuredClone(EMPTY_SIGNALS),userIntent:'goodbye',userEvidence:'Thanks for hearing my good news. Talk later.'}});
+  assert.equal(engine.outcome(state),'Positive connection');assert.equal(engine.review(state).summary.tensionChange,-6);
+  assert(engine.review(state).alternatives.includes('celebration'));assert(!engine.review(state).alternatives.includes('fractured'));
+});
+test('each scenario fits the existing request budget with maximum-length dialogue through turn five',async()=>{
+  const before=process.env.OPENAI_API_KEY,oldFetch=globalThis.fetch;process.env.OPENAI_API_KEY='synthetic';
+  const {SCENARIOS}=load('lib/simulator/scenarios.ts');const {createInitialState}=load('lib/simulator/contracts.ts');const {generateTurn}=load('lib/simulator/openai.ts');
+  try {
+    globalThis.fetch=async(url,init)=>{const b=JSON.parse(init.body);assert(Buffer.byteLength(b.input[0].content+b.instructions+JSON.stringify(b.text.format.schema.properties),'utf8')<=38000);return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(assessment())}]}]}));};
+    for(const scenario of SCENARIOS) {
+      let state=createInitialState(scenario.id);for(let i=0;i<4;i++)state=engine.advance(state,'界'.repeat(1200),{...assessment(),reply:'界'.repeat(900),userEffect:'界'.repeat(500),partnerEffect:'界'.repeat(500),alternative:'界'.repeat(500),outsideControl:'界'.repeat(500)});
+      await generateTurn(state,'界'.repeat(1200));
+    }
+  } finally {globalThis.fetch=oldFetch;if(before===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=before;}
+});
+test('new scenarios advance in both modes using their saved identity and server-resolved quiz text',async()=>{
+  const {SCENARIOS}=load('lib/simulator/scenarios.ts');const {createInitialState,choicesFor}=load('lib/simulator/contracts.ts');const before={...process.env};
+  try {
+    Object.assign(process.env,{OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic'});
+    for(const scenario of SCENARIOS)for(const mode of ['quiz','custom']) {
+      const state=createInitialState(scenario.id),h=serverHarness({state,mode});const choice=choicesFor(state)[0];
+      const answer=mode==='quiz'?choice.id:'I would like us to talk this through.';
+      const result=await h.server.execute(owner,{action:'turn',id,expected:0,answer});
+      assert.equal(result.session.state.scenarioId,scenario.id);assert.equal(result.session.state.turns.length,1);
+      const call=h.calls.find(c=>c[0]==='ai');assert.equal(call[1].scenarioId,scenario.id);assert.equal(call[2],mode==='quiz'?choice.text:answer);assert.equal(call[3],mode==='quiz'?'open':undefined);
+    }
+  } finally {process.env=before;}
+});
+test('ending contact or a relationship with an ex is not a breakup with the current partner',()=>{
+  const {createInitialState}=load('lib/simulator/contracts.ts');
+  for(const user of ['I want to end contact with my ex.','I want to end the relationship with my ex.']) {
+    const a=assessment('separate','accept_separation');a.signals.userIntent='end_relationship';a.signals.userEvidence=user;
+    const state=engine.advance(createInitialState('dealing-with-an-ex'),user,a);assert.equal(engine.outcome(state),null);assert.equal(state.turns[0].signals.userIntent,'continue');
+  }
+});
+test('approved local testing budget allows forty attempts and is ignored in production',()=>{
+  const before={...process.env};try {
+    Object.assign(process.env,{OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic',SIMULATOR_DAILY_BUDGET_CENTS:'100',SIMULATOR_DEV_DAILY_BUDGET_CENTS:'200'});
+    for(const runtime of ['development','production','test']) {
+      process.env.NODE_ENV=runtime;const config=serverHarness().server.configuration();
+      assert.equal(config.dailyCalls,runtime==='development'?40:20);assert.equal(config.userDailyCalls,runtime==='development'?40:20);assert.equal(config.testing,runtime==='development');
+    }
+    process.env.NODE_ENV='development';for(const invalid of ['0','4','NaN','200.5','10001','']){process.env.SIMULATOR_DEV_DAILY_BUDGET_CENTS=invalid;assert.throws(()=>serverHarness().server.configuration());}
+  }finally{process.env=before;}
+});
+test('only explicit development testing uses the additive quota RPC and preserves the budget cap',async()=>{
+  const before={...process.env};try {
+    Object.assign(process.env,{OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic',SIMULATOR_DAILY_BUDGET_CENTS:'100',SIMULATOR_DEV_DAILY_BUDGET_CENTS:'200'});
+    for(const runtime of ['development','production']) {
+      process.env.NODE_ENV=runtime;const h=serverHarness();await h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'});
+      const claim=h.calls.find(c=>c[0]==='rpc');assert.equal(claim[1],runtime==='development'?'simulator_claim_testing':'simulator_claim');assert.equal(claim[2].p_daily_calls,runtime==='development'?40:20);
+    }
+    process.env.NODE_ENV='development';delete process.env.SIMULATOR_DEV_DAILY_BUDGET_CENTS;
+    const h=serverHarness();await h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'});assert(h.calls.some(c=>c[0]==='rpc'&&c[1]==='simulator_claim'));
+  }finally{process.env=before;}
+});
+test('quota errors distinguish exhausted shared budget, per-user daily allowance and a cooldown',async()=>{
+  const before={...process.env};try {
+    Object.assign(process.env,{NODE_ENV:'production',OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic',SIMULATOR_DAILY_BUDGET_CENTS:'100'});
+    for(const [globalCount,userCount,phrase] of [[20,20,'$1.00 shared daily'],[10,20,'20 attempted turns'],[5,3,'three seconds']]) {
+      const h=serverHarness({quota:true,globalCount,userCount});await assert.rejects(h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'}),e=>e.status===429&&e.message.includes(phrase));assert(!h.calls.some(c=>c[0]==='ai'));
+    }
+    Object.assign(process.env,{NODE_ENV:'development',SIMULATOR_DEV_DAILY_BUDGET_CENTS:'200'});
+    for(const [message,phrase] of [['Simulator shared daily quota reached','$2.00 shared daily'],['Simulator user daily quota reached','40 attempted turns'],['Simulator cooldown quota reached','three seconds']]) {
+      const h=serverHarness({rpcError:{message}});await assert.rejects(h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'}),e=>e.status===429&&e.message.includes(phrase));assert(!h.calls.some(c=>c[0]==='ai'));
+    }
+  }finally{process.env=before;}
+});
+test('missing testing quota migration fails closed without calling OpenAI or bypassing production',async()=>{
+  const before={...process.env};try {
+    Object.assign(process.env,{NODE_ENV:'development',SIMULATOR_DEV_DAILY_BUDGET_CENTS:'200',OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic'});
+    const h=serverHarness({rpcError:{code:'PGRST202',message:'Synthetic missing function'}});
+    await assert.rejects(h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'}),e=>e.status===503&&e.message.includes('migration'));
+    assert(!h.calls.some(c=>c[0]==='ai'));assert.equal(h.calls.filter(c=>c[0]==='rpc').length,1);
   }finally{process.env=before;}
 });

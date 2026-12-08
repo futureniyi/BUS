@@ -62,3 +62,38 @@ test('simulator SQL enforces ownership, server-only mutations, durable budgets a
     await db.query('UPDATE public.simulator_sessions SET turn_count=5 WHERE id=$1',[b2.id]);await assert.rejects(claim(b,b2.id,5,2000),/stale/);
   }finally{await db.close();}
 });
+test('testing turn quota preserves old reservations and production limits while enforcing forty-attempt cap', {skip:!enginePath&&'Set BUS_PGLITE_MODULE to temporary PGlite'},async()=>{
+  const {PGlite}=await import(pathToFileURL(enginePath).href);const db=new PGlite();
+  const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222';
+  try {
+    await db.exec(`CREATE ROLE anon;CREATE ROLE authenticated;CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth;CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+      GRANT USAGE ON SCHEMA auth,public TO anon,authenticated,service_role;GRANT EXECUTE ON FUNCTION auth.uid() TO anon,authenticated;
+      INSERT INTO auth.users VALUES('${a}'),('${b}');`);
+    const folder=new URL('../supabase/migrations/',import.meta.url);for(const name of readdirSync(folder).filter(n=>n.endsWith('.sql')).sort())await db.exec(readFileSync(new URL(name,folder),'utf8'));
+    await db.exec('SET ROLE service_role');
+    const session=(await db.query('SELECT * FROM public.simulator_start($1,$2)',[a,'quiz'])).rows[0];
+    await db.query("INSERT INTO public.simulator_usage(user_id,kind,created_at) SELECT $1,'turn',now()-interval '10 seconds' FROM generate_series(1,20)",[a]);
+    const count=async()=>(await db.query("SELECT count(*)::int AS n FROM public.simulator_usage WHERE kind='turn'")).rows[0].n;
+    const claim=async(user=a,sid=session.id,limit=40)=>(await db.query('SELECT public.simulator_claim_testing($1,$2,0,$3) AS token',[user,sid,limit])).rows[0].token;
+    assert.equal(await count(),20);
+    await assert.rejects(db.query('SELECT public.simulator_claim($1,$2,0,100)',[a,session.id]),/quota/);
+    await assert.rejects(claim(b),/unavailable/);
+    for(const limit of [0,2001,null])await assert.rejects(claim(a,session.id,limit),/budget/);
+    await assert.rejects(db.query('SELECT public.simulator_claim_testing($1,$2,NULL,40)',[a,session.id]),/unavailable/);
+    const token=await claim();assert.match(token,/^[0-9a-f-]{36}$/);assert.equal(await count(),21);
+    // A repeated in-flight claim is rejected without consuming another attempt.
+    await assert.rejects(claim(),/unavailable/);assert.equal(await count(),21);
+    await db.query("UPDATE public.simulator_sessions SET busy_until=now()-interval '1 second' WHERE id=$1",[session.id]);
+    await assert.rejects(claim(),/cooldown/);assert.equal(await count(),21);
+    await db.exec("UPDATE public.simulator_usage SET created_at=now()-interval '10 seconds' WHERE kind='turn'");
+    await db.query("INSERT INTO public.simulator_usage(user_id,kind,created_at) SELECT $1,'turn',now()-interval '10 seconds' FROM generate_series(1,19)",[a]);
+    assert.equal(await count(),40);await assert.rejects(claim(),/shared daily/);assert.equal(await count(),40);
+    // Existing production RPC still rejects at its own per-user limit.
+    await assert.rejects(db.query('SELECT public.simulator_claim($1,$2,0,100)',[a,session.id]),/quota/);
+    for(const role of ['anon','authenticated']) {
+      await db.exec(`RESET ROLE;SET ROLE ${role}`);await assert.rejects(claim(),e=>e.code==='42501');
+    }
+  }finally{await db.close();}
+});

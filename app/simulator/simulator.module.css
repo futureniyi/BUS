@@ -26,3 +26,12 @@
 .error { color: #8b2525; background: #fff2ef; padding: 14px; border-radius: 10px; }
 .review { border-top: 1px solid #d9dfd9; padding-top: 20px; margin-top: 20px; }
 .review summary { cursor: pointer; font-weight: 600; }
+
+.scenarios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; border: 0; padding: 0; margin: 16px 0 0; }
+.scenarios legend { margin-bottom: 14px; }
+.scenarioChoice { display: flex; align-items: flex-start; gap: 10px; border: 1px solid #d9dfd9; border-radius: 12px; padding: 14px; cursor: pointer; }
+.scenarioChoice:has(input:checked) { background: #e9f2e9; border-color: #355a43; outline: 1px solid #355a43; }
+.scenarioChoice input { margin-top: 4px; flex-shrink: 0; }
+.scenarioChoice strong, .scenarioChoice small { display: block; }
+.scenarioChoice small { color: #4b5e55; line-height: 1.5; margin-top: 6px; }
+@media (max-width: 560px) { .scenarios { grid-template-columns: minmax(0, 1fr); } }

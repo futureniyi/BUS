@@ -1,11 +1,13 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { choicesFor, PROFILE, type Mode, type Session } from '@/lib/simulator/contracts';
+import { SCENARIOS, DEFAULT_SCENARIO, getScenario, type ScenarioId } from '@/lib/simulator/scenarios';
 import type { Input } from '@/lib/simulator/input';
 import { climateLabels, completion, review } from '@/lib/simulator/engine';
 import styles from './simulator.module.css';
 const STORAGE_KEY = 'bus-simulator-session-v1';
-export function Simulator({ unlimitedStarts = false }: { unlimitedStarts?: boolean } = {}) {
+export function Simulator({ unlimitedStarts = false, initialScenario = DEFAULT_SCENARIO, testingBudgetCents }: { unlimitedStarts?: boolean; initialScenario?: ScenarioId; testingBudgetCents?: number } = {}) {
+  const [selectedScenario, setSelectedScenario] = useState<ScenarioId>(initialScenario);
   const [mode, setMode] = useState<Mode>('quiz');
   const [consent, setConsent] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
@@ -30,6 +32,7 @@ export function Simulator({ unlimitedStarts = false }: { unlimitedStarts?: boole
       if (!response.ok) throw Error(data.error || 'Could not continue this practice.');
       if (data.session) {
         setSession(data.session);
+        setSelectedScenario(getScenario(data.session.state.scenarioId).id);
         if (payload.action !== 'load' || session?.state.turns.length !== data.session.state.turns.length) setAnswer('');
         setRecover(false); setSavedId(data.session.id);
         try { sessionStorage.setItem(STORAGE_KEY, data.session.id); } catch { /* No private text stored in browser storage. */ }
@@ -42,13 +45,26 @@ export function Simulator({ unlimitedStarts = false }: { unlimitedStarts?: boole
     } catch (e) { setError(e instanceof Error ? e.message : 'Connection lost.'); setRecover(true); }
     finally { inFlight.current = false; setBusy(false); }
   }
+  const dailyTurnLimit = testingBudgetCents === undefined ? 20 : Math.floor(testingBudgetCents / 5);
+  const testingNotice = `Development testing: practice starts are unlimited. ${dailyTurnLimit === 20 ? 'Twenty' : dailyTurnLimit} attempted turns per UTC day and the shared API budget${testingBudgetCents === undefined ? '' : ` of $${(testingBudgetCents / 100).toFixed(2)}`} still apply.`;
+  const scenario = getScenario(session ? session.state.scenarioId : selectedScenario);
   const learning = session && completion(session.state) ? review(session.state) : null;
   const currentChoices = session ? choicesFor(session.state) : [];
   const validAnswer = session?.mode === 'quiz' ? currentChoices.some(choice => choice.id === answer) : !!answer.trim();
   return <div className={styles.layout}>
+    {!session && <section className={styles.panel} aria-labelledby="scenario-title">
+      <h2 id="scenario-title">Choose a conversation</h2>
+      <fieldset className={styles.scenarios} disabled={busy}><legend>Six situations to practise</legend>
+        {SCENARIOS.map(item => <label className={styles.scenarioChoice} key={item.id}>
+          <input type="radio" name="scenario" value={item.id} checked={selectedScenario === item.id} onChange={() => { setSelectedScenario(item.id); setConsent(false); setAnswer(''); setError(''); }} />
+          <span><strong>{item.title}</strong><small>{item.description}</small></span>
+        </label>)}
+      </fieldset>
+    </section>}
     <section className={styles.panel} aria-labelledby="partner-profile">
+      <p className="eyebrow">{scenario.title}</p>
       <h2 id="partner-profile">Meet Alex, your fictional partner</h2><p>{PROFILE.description}</p>
-      <p>You have felt ignored after several days of sparse replies. You want to discuss what happened and what you each need.</p>
+      <p>{scenario.situation}</p><p className={styles.help}>{scenario.goal}</p>
       <p className={styles.help}>This is AI-generated practice, not therapy or a prediction about a real relationship. Climate indicators describe this fictional conversation. Alex’s choices are outside your control.</p>
     </section>
     {!session ? <section className={styles.panel} aria-labelledby="start-title">
@@ -58,9 +74,9 @@ export function Simulator({ unlimitedStarts = false }: { unlimitedStarts?: boole
         <label className={styles.choice}><input type="radio" name="mode" value="custom" checked={mode === 'custom'} onChange={() => setMode('custom')} />Custom response: write what you would actually say or do.</label>
       </fieldset>
       <p className={styles.help}>Up to five turns, with an earlier finish when there is a resolution, a pause, a boundary or an ending. Your responses and conversation history are sent to OpenAI to generate Alex’s replies and learning feedback. We do not send your account email, journal or check-ins. Avoid names, contact details and other personal information. OpenAI’s API data retention policies still apply.</p>
-      <p className={styles.help}>Practices are stored privately in BUS. Access expires after 24 hours; expired content is removed when someone next starts a practice. You can delete your practice here. A content-free usage ledger remains for rate limits. {unlimitedStarts ? 'Development testing: practice starts are unlimited. Twenty attempted turns per UTC day and the shared API budget still apply.' : 'Up to three starts and twenty attempted turns per UTC day, subject to the shared budget.'} Failed attempts also use quota.</p>
+      <p className={styles.help}>Practices are stored privately in BUS. Access expires after 24 hours; expired content is removed when someone next starts a practice. You can delete your practice here. A content-free usage ledger remains for rate limits. {unlimitedStarts ? testingNotice : `Up to three starts and ${dailyTurnLimit} attempted turns per UTC day, subject to the shared budget.`} Failed attempts also use quota.</p>
       <div className={styles.fields}><label><input type="checkbox" checked={consent} disabled={busy} onChange={e => setConsent(e.target.checked)} />I consent to this AI processing and temporary storage of my practice responses.</label></div>
-      <div className={styles.actions}><button disabled={busy || !consent} onClick={() => request({ action: 'start', mode, consent: true })}>Start practice</button>
+      <div className={styles.actions}><button disabled={busy || !consent} onClick={() => request({ action: 'start', mode, consent: true, scenario: selectedScenario })}>Start practice</button>
       {savedId && <><button disabled={busy} onClick={() => request({ action: 'load', id: savedId })}>Resume previous practice</button><button disabled={busy} onClick={() => request({ action: 'delete', id: savedId })}>Delete previous practice</button></>}</div>
     </section> : <>
       <section className={styles.panel} aria-labelledby="climate-title">
@@ -70,7 +86,7 @@ export function Simulator({ unlimitedStarts = false }: { unlimitedStarts?: boole
       </section>
       <section className={styles.panel} aria-label="Conversation">
         <ol className={styles.transcript}>
-          <li className={`${styles.message} ${styles.partner}`}><strong>Alex</strong><p>{PROFILE.opening}</p></li>
+          <li className={`${styles.message} ${styles.partner}`}><strong>Alex</strong><p>{scenario.opening}</p></li>
           {session.state.turns.map((t, i) => <li key={i}><div className={`${styles.message} ${styles.user}`}><strong>You · turn {i + 1}</strong><p>{t.user}</p></div><div className={`${styles.message} ${styles.partner}`}><strong>Alex</strong><p>{t.reply}</p></div></li>)}
         </ol>
         {!learning && <form onSubmit={e => { e.preventDefault(); if (!validAnswer) return; request({ action: 'turn', id: session.id, expected: session.state.turns.length, answer }); }}>

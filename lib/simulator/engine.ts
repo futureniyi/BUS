@@ -1,4 +1,4 @@
-import { INITIAL_STATE, INTENTS, PARTNER_ACTIONS, USER_ACTIONS, type Climate, type Intent, type Signals, type State, type Turn } from './contracts';
+import { INITIAL_STATE, createInitialState, initialClimateFor, INTENTS, PARTNER_ACTIONS, USER_ACTIONS, type Climate, type Intent, type Signals, type State, type Turn } from './contracts';
 export type Assessment = Omit<Turn, 'user' | 'climate' | 'signals'> & { signals: Signals };
 type LegacyAssessment = Omit<Assessment, 'signals'> & { signals?: Signals };
 const keys = ['trust', 'communication', 'tension', 'repair'] as const;
@@ -47,6 +47,7 @@ export function explicitTermination(text: string) {
   const normalized = text.replace(/"[^"]*"|“[^”]*”|‘[^’]*’/g, '').replace(/(?:^|\s)'[^']+'(?=\s|[.,!?]|$)/g, '').toLowerCase().replace(/[’‘]/g, "'");
   const sentences = normalized.split(/[.!?;\n]+/).map(s => s.trim());
   return sentences.some(sentence => {
+    if (/\b(?:end|ending)\s+(?:our|this|the|my|your)\s+relationship\s+with\s+(?:my|your|an|the)\s+(?:ex|family|parents)\b/.test(sentence)) return false;
     if (/\b(if|unless|might|maybe|perhaps|would|could|whether|wonder|worried|afraid|fear)\b/.test(sentence)) return false;
     if (/\bi\s+(?:don't|do not|no longer)\s+want\s+to\s+(?:be\s+(?:in\s+(?:this|our|the)\s+relationship|together|your partner)|continue\s+(?:this|our|the)\s+relationship)\b/.test(sentence)) return true;
     if (/\b(not|never|don't|doesn't|didn't|won't|can't|cannot)\b/.test(sentence)) return false;
@@ -156,7 +157,7 @@ function applyTurn(state: State, user: string, raw: unknown, replay = false): St
   }
   const climate = { ...state.climate };
   keys.forEach((key, i) => { climate[key] = Math.max(0, Math.min(100, climate[key] + userEffects[a.userAction][i] + partnerEffects[a.partnerAction][i])); });
-  return { version: 1, climate, turns: [...state.turns, { ...a, user, climate }] };
+  return { version: 1, ...(state.scenarioId !== undefined ? { scenarioId: state.scenarioId } : {}), climate, turns: [...state.turns, { ...a, user, climate }] };
 }
 export function advance(state: State, user: string, raw: unknown): State {
   return applyTurn(state, user, raw);
@@ -169,9 +170,10 @@ export function outcome(state: State) {
     if (last.partnerAction === 'accept_separation' && c.tension <= 60 && c.communication >= 40) return 'Healthy separation';
     return 'Relationship breakdown';
   }
-  if (end.reason === 'resolution') return 'Constructive resolution';
-  const progress = c.trust > INITIAL_STATE.climate.trust || c.communication > INITIAL_STATE.climate.communication || c.repair > INITIAL_STATE.climate.repair;
-  if (progress && c.trust >= 45 && c.communication >= 40 && c.repair >= 45 && c.tension < 60) return 'Partial repair';
+  if (end.reason === 'resolution') return state.scenarioId === 'sharing-a-win' ? 'Shared celebration' : 'Constructive resolution';
+  const baseline = initialClimateFor(state);
+  const progress = c.trust > baseline.trust || c.communication > baseline.communication || c.repair > baseline.repair;
+  if (progress && c.trust >= 45 && c.communication >= 40 && c.repair >= 45 && c.tension < 60) return state.scenarioId === 'sharing-a-win' ? 'Positive connection' : 'Partial repair';
   if (c.trust < 30 || c.tension >= 80) return 'Fractured relationship';
   return 'Unresolved tension';
 }
@@ -179,7 +181,7 @@ export function validateState(raw: unknown): State {
   if (!object(raw)) throw Error('Invalid state');
   const s = raw as unknown as State;
   if (s.version !== 1 || !Array.isArray(s.turns) || s.turns.length > 5) throw Error('Invalid state');
-  let rebuilt: State = structuredClone(INITIAL_STATE);
+  let rebuilt: State = s.scenarioId === undefined ? structuredClone(INITIAL_STATE) : createInitialState(s.scenarioId);
   for (const turn of s.turns) {
     if (!turn || typeof turn.user !== 'string' || !turn.user.trim() || turn.user.length > 1200) throw Error('Invalid turn');
     if (rebuilt.turns.at(-1)?.signals && completion(rebuilt)) throw Error('Turn after completion');
@@ -207,17 +209,19 @@ function distinct(texts: string[]) {
 }
 export function review(state: State) {
   const last = state.turns.at(-1), end = completion(state);
-  const impact = (turn: Turn, i: number) => keys.reduce((total, key) => total + Math.abs(turn.climate[key] - (i ? state.turns[i - 1].climate[key] : INITIAL_STATE.climate[key])), 0);
+  const impact = (turn: Turn, i: number) => keys.reduce((total, key) => total + Math.abs(turn.climate[key] - (i ? state.turns[i - 1].climate[key] : initialClimateFor(state)[key])), 0);
   const turningPoint = state.turns.reduce((best, turn, i) => impact(turn, i) > impact(state.turns[best], best) ? i : best, 0);
   const significant = state.turns[turningPoint];
   const alternatives = distinct(state.turns.map(t => t.alternative));
   return {
     outcome: outcome(state), completion: end,
-    summary: last ? { turn: turningPoint + 1, user: significant.userEffect, partner: significant.partnerEffect, outsideControl: last.outsideControl, nextStep: alternatives.at(-1) ?? '', tensionChange: state.climate.tension - INITIAL_STATE.climate.tension } : null,
+    summary: last ? { turn: turningPoint + 1, user: significant.userEffect, partner: significant.partnerEffect, outsideControl: last.outsideControl, nextStep: alternatives.at(-1) ?? '', tensionChange: state.climate.tension - initialClimateFor(state).tension } : null,
     turns: state.turns.map((t, i) => ({ turn: i + 1, user: t.userEffect, partner: t.partnerEffect, alternative: alternatives.includes(t.alternative) && state.turns.findIndex(turn => turn.alternative === t.alternative) === i ? t.alternative : null, outsideControl: t.outsideControl,
-      tensionChange: t.climate.tension - (i ? state.turns[i - 1].climate.tension : INITIAL_STATE.climate.tension) })),
+      tensionChange: t.climate.tension - (i ? state.turns[i - 1].climate.tension : initialClimateFor(state).tension) })),
     alternatives: end?.reason === 'relationship_ended'
       ? 'A different earlier conversation might have supported repair, but neither person owes continued contact. A respectful ending can coexist with trust. You cannot guarantee another person will want to continue.'
+      : state.scenarioId === 'sharing-a-win'
+        ? 'A distraction-free moment or an agreed celebration can strengthen connection. Different reactions need not mean lack of care; repeated dismissal can leave someone feeling unsupported. You cannot guarantee another person’s reaction.'
       : 'Mutual commitments can support constructive resolution; repeated dismissal can leave the relationship fractured or tension unresolved. Respectful separation requires an actual decision to end the relationship. A different reply cannot guarantee Alex will change.',
   };
 }
