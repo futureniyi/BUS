@@ -1,0 +1,28 @@
+.layout { max-width: 850px; display: grid; gap: 20px; }
+.panel { background: var(--surface, #fff); border: 1px solid #d9dfd9; border-radius: 18px; padding: clamp(18px, 4vw, 30px); }
+.panel h2, .panel h3 { margin: 0 0 12px; }
+.panel p { line-height: 1.65; }
+.help { color: #4b5e55; font-size: .92rem; }
+.fields { display: grid; gap: 12px; margin: 18px 0; }
+.fields label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.6; }
+.fields input { margin-top: 6px; flex-shrink: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.actions button, .choice { border: 1px solid #576c5d; border-radius: 10px; padding: 12px 16px; background: #fff; color: #243d30; cursor: pointer; font: inherit; }
+.actions button:first-child { background: #294d3c; color: white; }
+.actions button:disabled { opacity: .5; cursor: wait; }
+.choices { display: grid; gap: 12px; border: 0; padding: 0; margin: 16px 0; }
+.choices legend { margin-bottom: 14px; font-weight: 600; }
+.choice { display: flex; gap: 10px; line-height: 1.5; text-align: left; }
+.choice:has(input:checked) { background: #e9f2e9; outline: 2px solid #355a43; }
+.textarea { display: block; width: 100%; min-height: 130px; margin-top: 10px; padding: 14px; border: 1px solid #829187; border-radius: 10px; font: inherit; box-sizing: border-box; }
+.climate { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.climate label { display: grid; gap: 5px; text-transform: capitalize; }
+.climate meter { width: 100%; }
+.transcript { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.message { max-width: 88%; border: 1px solid #d9dfd9; border-radius: 16px; padding: 14px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.partner { background: #f0f4ef; margin-right: auto; border-bottom-left-radius: 4px; }
+.user { background: #f6f2e9; border-color: #cdbd9f; margin-left: auto; margin-bottom: 14px; border-bottom-right-radius: 4px; }
+.message p { margin: 5px 0; }
+.error { color: #8b2525; background: #fff2ef; padding: 14px; border-radius: 10px; }
+.review { border-top: 1px solid #d9dfd9; padding-top: 20px; margin-top: 20px; }
+.review summary { cursor: pointer; font-weight: 600; }
