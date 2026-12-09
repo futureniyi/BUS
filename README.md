@@ -1,141 +1,132 @@
-
 # Between Us (BUS)
 
-**An Emotional Wellbeing and Relationship Reflection App**
+Between Us is a private space for emotional check-ins, journaling, guided reflections and relationship conversation practice. It is built with Next.js App Router, React, TypeScript, Tailwind CSS and Supabase. The AI Relationship Simulator uses the OpenAI Responses API on the server.
 
-## About
+## Features
 
-Between Us is a web application built around a simple idea: understanding ourselves better can help us navigate our relationships and everyday experiences more intentionally.
+- **Daily check-ins:** Record how you feel and revisit previous entries.
+- **Private journal:** Write, edit and delete your entries.
+- **Guided reflections:** Work through a situation and revisit completed reflections.
+- **AI Relationship Simulator:** Practise six situations with Alex, a fictional partner. Choose quiz answers or write your own responses. Conversations last up to five exchanges and can finish earlier. See plain-language relationship indicators, learning feedback and options to try again.
 
-The app provides a space for users to check in with their emotions, write down their thoughts, reflect on situations and find better ways to communicate.
+The simulator scenarios are Feeling Ignored, Feeling Anxious, Meeting Your Partner’s Family, Sharing a Win, Dealing with an Ex and Needing Time Alone. These are fictional exercises, not therapy or predictions about a real relationship.
 
-It is designed to encourage self-awareness, thoughtful reflection and healthier communication, one step at a time.
+## Requirements
 
-## What We're Building
+- **Node.js 22 or newer** and npm. The installed Supabase client requires Node 22, even though Next.js itself accepts older versions.
+- A Supabase project with Email authentication enabled and the database migrations below applied.
+- For the simulator: an OpenAI API project with billing enabled and access to the configured `gpt-5.4-mini` model.
 
-Between Us will include:
+## Run locally
 
-- **Daily Check-ins:** A simple way to acknowledge how you're feeling.
-- **Private Journal:** A space to write, revisit and manage personal reflections.
-- **Guided Reflection:** Prompts to help users explore their feelings, separate facts from assumptions and think through situations.
-- **Pause and Perspective:** An opportunity to consider situations from different perspectives.
-- **Communication Helper:** Support with expressing thoughts and feelings more clearly.
-- **Personal Insights:** A way to notice recurring emotions and themes over time.
+```sh
+git clone https://github.com/mirianukeje/BUS.git
+cd BUS
+npm ci
+cp .env.example .env.local
+```
 
-## Technology
+Fill in `.env.local` using your development projects, then complete the database and authentication setup below.
 
-We're building Between Us with:
+```sh
+npm run dev
+```
 
-- Next.js
-- React
-- TypeScript
-- Tailwind CSS
-- Supabase PostgreSQL
-- Google Gemini API (optional, planned)
+Open [http://localhost:3000](http://localhost:3000). Restart the server after changing environment variables. Without Supabase configuration you can preview public screens, but sign-in and private features require a configured project.
 
-## Project Status
+### Environment variables
 
-The integrated application includes Supabase email/password authentication,
-protected routes, Daily Emotional Check-in, Private Journal CRUD, Guided
-Reflection and private reflection history/detail. Journal was merged through
-PR #7 and reflection/check-in refresh work through PR #8. Sprint 4 focuses on
-stabilization, security verification and delivery rather than rebuilding features.
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Your Supabase project URL. Required for authentication and saved data. |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | The same project's public publishable key. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only service-role key for the simulator's owned session operations and quota functions. |
+| `OPENAI_API_KEY` | Server-only key for a project allowed to create Responses with the configured model. |
+| `SIMULATOR_DAILY_BUDGET_CENTS` | Shared daily reservation allowance; defaults to `100`. Each model attempt reserves five cents. |
+| `SIMULATOR_DEV_UNLIMITED_STARTS` | Optional local testing flag, default `false`; works only in development. |
+| `SIMULATOR_DEV_DAILY_BUDGET_CENTS` | Optional development-only allowance, such as `200` for forty reserved attempts; requires the testing-quota migration. |
 
-Four versioned SQL migrations define profiles, check-ins, journal entries and
-reflections with ownership RLS, validation and timestamp protection. The developer
-reports all four were applied manually to `between-us-dev`. Verify its schema and
-migration ledger before automated deployment; do not blindly replay applied files.
+The OpenAI and service-role keys must **never** have a `NEXT_PUBLIC_` prefix or appear in browser code. The service-role key bypasses RLS, so simulator server operations also verify ownership. Other BUS features use the signed-in user's Supabase client and RLS. Keep `.env.local` private; Git ignores environment files except the placeholder `.env.example`. Configure real values separately in each deployment environment.
 
-Current work and verification limits are documented in the
-[Sprint 4 deployment guide](docs/sprint-4-deployment-readiness.md) and
-[shared acceptance checklist](docs/sprint-4-acceptance-checklist.md).
-Historical [Sprint 1 evidence](docs/sprint-1-evidence.md) and
-[reflection evidence](docs/sprint-3-reflections.md) distinguish live user-reported
-results from local mocked/PostgreSQL tests. A merged PR or passing build does not
-prove browser acceptance or deployed authentication. Journal refresh/date fixes
-and combined browser acceptance remain pending.
+A five-cent reservation is a cost-control allowance, not a measured API price. Failed or ambiguous model requests retain their reservation. With the default shared allowance, the simulator permits twenty attempted calls across all users per UTC day. Production also limits each user to three conversation starts and twenty attempted turns per UTC day, with three seconds between attempts. Raising the shared allowance does not raise that production per-user limit. Development overrides do not affect production.
 
-Run safe local checks:
+### Database setup
+
+For a **new development project**, apply these complete SQL files in order through the Supabase SQL Editor, or your established Supabase migration workflow:
+
+1. `supabase/migrations/20261116000100_create_bus_tables.sql`
+2. `supabase/migrations/20261116000200_secure_bus_tables.sql`
+3. `supabase/migrations/20261116000300_strengthen_validation_and_timestamps.sql`
+4. `supabase/migrations/20261205000100_create_reflections.sql`
+5. `supabase/migrations/20261208000100_create_relationship_simulator.sql`
+6. `supabase/migrations/20261208000200_add_testing_turn_quota.sql`
+
+These create profiles, check-ins, journal entries, reflections, simulator sessions and usage records, plus ownership policies, validation and quota functions. The final migration adds a service-role-only testing function; production continues using the original quota function. Keep RLS and function grants intact.
+
+For an **existing project**, inspect its schema and migration history first. Do not replay applied files, reset the database or repair migration history blindly. Apply only reviewed, missing migrations. The [deployment readiness guide](docs/sprint-4-deployment-readiness.md) explains read-only checks for the earlier BUS tables; the [simulator guide](docs/ai-relationship-simulator.md) covers the additional tables, permissions and quotas. Setting environment variables alone does not install the database schema.
+
+### Email confirmation setup
+
+In Supabase Authentication settings:
+
+1. Enable Email sign-in. Enable email confirmation if you want users to verify their addresses before signing in.
+2. Set the Site URL to `http://localhost:3000` for a local-only project. Add `http://localhost:3000/auth/confirm` to allowed redirect URLs.
+3. For production, set the Site URL to your production origin and allow its `/auth/confirm` URL. For the current BUS site these are `https://bus-nine-phi.vercel.app` and `https://bus-nine-phi.vercel.app/auth/confirm`. Use environment-appropriate URLs when sharing a project across local and deployed apps.
+4. The confirmation email should use Supabase's `{{ .ConfirmationURL }}` link for the existing flow. Signup supplies `/auth/confirm?next=...` as `emailRedirectTo`.
+
+`app/auth/confirm/route.ts` exchanges a PKCE authentication **code** for a cookie-based session, verifies the user and creates their profile. Direct `token_hash` links require a different handler and are not supported by the existing route. Open the confirmation link in the same browser used for signup so the PKCE verifier is available. No profile-creation trigger is needed.
+
+Test signup, confirmation, sign-out and login with your development project. `/account`, `/check-in`, `/journal`, `/reflections` and `/simulator` require authentication. Email delivery and real two-user data isolation must be verified against the intended Supabase project; a passing local build does not establish either.
+
+## Production build
+
+With the intended environment configured:
+
+```sh
+npx next build --webpack
+npm start
+```
+
+Webpack is the verified production build path. `npm run build` uses Next.js's default Turbopack builder. On Vercel, use `npx next build --webpack` as the Build Command and configure the environment variables above in the appropriate environment. Confirm that the target database migrations and authentication URLs are ready before deploying. See the [deployment readiness guide](docs/sprint-4-deployment-readiness.md) for the broader acceptance checklist. No keys should be committed or placed in the README.
+
+## Automated checks
 
 ```sh
 npm run lint
 npx tsc --noEmit --incremental false
-npx next build --webpack
 node --test scripts/*.test.mjs
+npx next build --webpack
 ```
 
-Optional local PostgreSQL tests need the temporary engine configuration in the
-Sprint 4 guide; otherwise they explicitly skip. The normal `npm run build` uses
-Turbopack; Webpack is the verified alternative. No hosted write tests run as part
-of these commands.
+The tests use mocked API responses and local fixtures; these commands do not send paid OpenAI requests or write hosted Supabase data. SQL tests skip unless the optional local PostgreSQL engine is configured. To run those too, install the pinned test tool outside the repository:
 
-## Privacy Matters
+```sh
+BUS_SQL_TMP="$(mktemp -d)"
+npm install --prefix "$BUS_SQL_TMP" --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.6.1
+BUS_PGLITE_MODULE="$BUS_SQL_TMP/node_modules/@electric-sql/pglite/dist/index.js" node --test scripts/*.test.mjs
+```
 
-Personal reflections should be treated with care.
+The temporary engine runs disposable, in-memory PostgreSQL fixtures. It does not require production credentials. Do not count skipped SQL tests as passed. Human browser testing is still needed for mobile layout, keyboard access, email delivery and longer conversations with the live model.
 
-Privacy is an important part of how we're approaching this project. We intend to ensure that users have control over their personal information and understand how their data is handled.
+## Code organization
 
-## Running the Project Locally
+| Location | Responsibility |
+| --- | --- |
+| `app/` | Pages, shared components, auth actions and route handlers. |
+| `app/simulator/` | Guided setup, chat, reminders, relationship indicators and review UI. |
+| `app/api/simulator/route.ts` | Authenticated, same-origin request boundary and bounded input handling. |
+| `lib/supabase/` | Browser/server clients, configuration and profile creation. |
+| `lib/simulator/scenarios.ts`, `contracts.ts`, `input.ts` | Scenario catalogue, shared types, contextual quiz choices and request validation. |
+| `lib/simulator/openai.ts` | Server-only Responses API calls, character instructions and structured schema. |
+| `lib/simulator/engine.ts` | Evidence checks, deterministic climate transitions, completion and outcomes. |
+| `lib/simulator/server.ts` | Owned session persistence, quota reservations and guarded saves. |
+| `lib/simulator/experience.ts` | Plain-language copy and safe reminder decisions. |
+| `lib/simulator/provider-error.ts`, `validation-error.ts` | Safe error categories and content-free diagnostic codes. |
+| `supabase/migrations/` | Versioned schema, RLS and quota functions. |
+| `scripts/*.test.mjs` | Behavior, security, UI, SQL and regression tests. |
+| `docs/` | Design decisions, verification evidence and deployment guidance. |
 
-To get the project running on your computer:
-
-1. Clone the repository.
-2. Install the dependencies:
-
-   ```bash
-   npm install
-   ```
-
-3. Start the development server:
-
-   ```bash
-   npm run dev
-   ```
-
-4. Open http://localhost:3000 in your browser.
-
-## Authentication setup
-
-Authentication uses Supabase Auth with cookie-based sessions through
-`@supabase/ssr`. From the repository root, copy `.env.example` to `.env.local`
-and set `NEXT_PUBLIC_SUPABASE_URL` and
-`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` from the development Supabase project.
-These are the project URL and publishable key only; never use a service-role or
-secret key in this application. `.env.local` is ignored by Git.
-The public landing page and account screens can be previewed without these
-values, but registration, login, and session checks require valid project
-configuration.
-
-In the Supabase Dashboard for the intended development project:
-
-1. Enable Email authentication. Choose whether users must confirm their email;
-   the application supports both immediate sessions and confirmation-required
-   signups.
-2. Set the Site URL to the local app origin (`http://localhost:3000`) while
-   testing locally, and add `http://localhost:3000/auth/confirm` to the
-   Authentication URL Configuration redirect allow list. Add the equivalent
-   deployed callback URL when configuring a deployment.
-3. Keep the existing database migrations and Row Level Security policies
-   enabled. No additional Auth migration or signup trigger is needed: once a session exists,
-   the app creates the authenticated user's own `public.profiles` row under the
-   existing RLS policy. This is application code, not a database trigger. With
-   email confirmation enabled, this happens after
-   the confirmation callback exchanges the code for a session.
-
-Restart `npm run dev` after changing environment variables. Test manually by
-creating an account at `/signup`, confirming the email if requested, signing
-out, and signing back in at `/login`. Invalid credentials display the Supabase
-authentication error. The home page indicates the signed-in email; `/account`,
-`/check-in`, `/journal`, `/reflections` and its detail pages require a valid
-session and return unauthenticated
-visitors to login. After login, use the logout button and verify a protected
-page redirects back to login. To verify data isolation, test requests with two
-different normal user sessions against `profiles`, `check_ins`,
-`journal_entries` and `reflections`; each user's queries and writes must remain
-subject to the
-existing RLS policies. Real registration, email delivery, and two-user RLS
-verification require the configured Supabase project and cannot be established
-by a local build alone.
+Comments explain the important boundaries: ownership checks around service-role access, evidence-backed outcomes, lease/turn guards, quota accounting and reminder races. For detailed simulator setup, privacy, diagnostics and cost assumptions, see [AI Relationship Simulator](docs/ai-relationship-simulator.md).
 
 ## About This Project
 
