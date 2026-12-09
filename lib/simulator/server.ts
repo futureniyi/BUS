@@ -5,6 +5,7 @@ import { type Input, answerFor } from './input';
 import { advance, completion, validateState } from './engine';
 import { generateTurn } from './openai';
 import { ProviderFailure } from './provider-error';
+import { validationCode } from './validation-error';
 import { choicesFor, createInitialState, type Mode, type Session } from './contracts';
 import { developmentBudgetOverride, developmentUnlimitedStarts } from './limits';
 import { DEFAULT_SCENARIO, getScenario, type ScenarioId } from './scenarios';
@@ -89,11 +90,11 @@ export async function execute(userId: string, input: Input) {
     if (error) throw new SimulatorError(503, 'Could not delete this practice. Please retry.');
     return { deleted: true };
   }
-  const { data: row, error } = await db.from('simulator_sessions').select('id,mode,state,turn_count').eq('id', input.id).eq('user_id', userId).gt('expires_at', new Date().toISOString()).maybeSingle();
+  const { data: row, error } = await db.from('simulator_sessions').select('id,mode,state,turn_count,busy_until').eq('id', input.id).eq('user_id', userId).gt('expires_at', new Date().toISOString()).maybeSingle();
   if (error) throw new SimulatorError(503, 'Could not load this practice.');
   if (!row) throw new SimulatorError(404, 'This practice is unavailable or has expired.');
   const session = publicSession(row);
-  if (input.action === 'load') return { session };
+  if (input.action === 'load') return { session, pending: typeof row.busy_until === 'string' && Date.parse(row.busy_until) > Date.now() };
   const limits = configuration();
   const { dailyCalls } = limits;
   if (session.state.turns.length !== row.turn_count || row.turn_count !== input.expected || row.turn_count >= 5 || completion(session.state)) throw new SimulatorError(409, 'This practice has changed. Reload it before continuing.');
@@ -119,6 +120,10 @@ export async function execute(userId: string, input: Input) {
     if (saveError || !saved) throw Error('State not saved');
     return { session: publicSession(saved) };
   } catch (error) {
+    console.warn('simulator_turn_failed', {
+      stage, mode: session.mode, turn: input.expected + 1,
+      rule: error instanceof ProviderFailure ? error.code : validationCode(error),
+    });
     // Quota is deliberately not refunded: failed/ambiguous API calls may cost money.
     try {
       await db.from('simulator_sessions').update({ claim: null, busy_until: null }).eq('id', input.id).eq('user_id', userId).eq('claim', claim);

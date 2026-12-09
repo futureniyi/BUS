@@ -46,6 +46,99 @@ const run = (u,p) => {
   }
   return s;
 };
+test('short verbatim quiz agreement excerpts are grounded at token boundaries', () => {
+  const user='Yes, a call at 8pm works for me.';
+  const a={...assessment('open','compromise'),reply:'Yes, I can call at 8pm.'};
+  a.signals.agreement={userQuote:'Yes',partnerQuote:a.reply,planQuote:'8pm'};
+  const state=engine.advance(INITIAL_STATE,user,a);
+  assert.equal(engine.completion(state).reason,'resolution');
+  assert.deepEqual(engine.validateState(state),state);
+  a.signals.agreement.userQuote='yes';
+  assert.throws(()=>engine.advance(INITIAL_STATE,'yesterday we discussed a call.',a),/agreement/);
+  a.signals.agreement={userQuote:user,partnerQuote:a.reply,planQuote:'8p'};
+  assert.throws(()=>engine.advance(INITIAL_STATE,user,a),/plan/);
+});
+test('actual contextual quiz acceptance resolves a short plan and reloads consistently', () => {
+  const {choicesFor}=load('lib/simulator/contracts.ts');
+  const proposal={...assessment('open','compromise'),reply:'I can call at 8pm. Would that work?'};
+  const state=engine.advance(INITIAL_STATE,CHOICES[0].text,proposal);
+  const choice=choicesFor(state).find(c=>c.action==='close');
+  const answer=answerFor('quiz',choice.id,state);
+  const a={...assessment(choice.action,'close'),reply:'Good, talk later.'};
+  a.signals.userIntent='goodbye';a.signals.userEvidence='Talk later';
+  a.signals.agreement={userQuote:answer,partnerQuote:proposal.reply,planQuote:'8pm'};
+  const next=engine.advance(state,answer,a);
+  assert.equal(next.turns.length,2);
+  assert.equal(engine.outcome(next),'Constructive resolution');
+  assert.deepEqual(engine.validateState(JSON.parse(JSON.stringify(next))),next);
+});
+test('forged evidence is still rejected with a stable content-free diagnostic code', () => {
+  const a=assessment();a.signals.userIntent='pause';a.signals.userEvidence='PRIVATE_FABRICATED_QUOTE';
+  assert.throws(()=>engine.advance(INITIAL_STATE,'I want to keep talking.',a),e=>e.code==='INTENT_SOURCE'&&!e.message.includes('PRIVATE'));
+});
+test('transition failures log only fixed diagnostics, release the lease and never save or refund a turn', async () => {
+  const before={...process.env}, warn=console.warn, logs=[];
+  try {
+    Object.assign(process.env,{OPENAI_API_KEY:'synthetic',SUPABASE_SERVICE_ROLE_KEY:'synthetic'});
+    console.warn=(...args)=>logs.push(args);
+    const a=assessment();a.signals.userIntent='pause';a.signals.userEvidence='PRIVATE_DIALOGUE_AND_TOKEN';
+    const h=serverHarness({assessment:a});
+    await assert.rejects(h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'}),e=>e.status===503&&e.message.includes('state checks'));
+    assert.deepEqual(logs,[['simulator_turn_failed',{stage:'transition',mode:'quiz',turn:1,rule:'INTENT_SOURCE'}]]);
+    assert(!JSON.stringify(logs).includes('PRIVATE'));
+    assert.equal(h.calls.filter(c=>c[0]==='rpc').length,1);
+    assert.equal(h.calls.filter(c=>c[0]==='ai').length,1);
+    assert(!h.calls.some(c=>c[0]==='update'&&c[1].state));
+    assert(h.calls.some(c=>c[0]==='update'&&c[1].claim===null));
+    assert(!h.calls.some(c=>c[0]==='delete'));
+    assert(h.calls.some(c=>c[0]==='eq'&&c[1]==='claim'&&c[2]==='claim-token'));
+  } finally {process.env=before;console.warn=warn;}
+});
+test('Responses schema constrains quiz actions and text limits while custom mode retains classification',async()=>{
+  const before=process.env.OPENAI_API_KEY, oldFetch=globalThis.fetch;
+  process.env.OPENAI_API_KEY='synthetic';
+  try {
+    let schema;
+    globalThis.fetch=async(url,init)=>{
+      schema=JSON.parse(init.body).text.format.schema;
+      return new Response(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(assessment())}]}]}));
+    };
+    const {generateTurn}=load('lib/simulator/openai.ts');
+    await generateTurn(INITIAL_STATE,CHOICES[0].text,'open');
+    assert.deepEqual(schema.properties.userAction.enum,['open']);
+    assert.equal(schema.properties.reply.maxLength,900);
+    assert.equal(schema.properties.alternative.maxLength,500);
+    assert.equal(schema.properties.signals.properties.userEvidence.maxLength,300);
+    assert.equal(schema.properties.signals.properties.agreement.properties.planQuote.maxLength,300);
+    await generateTurn(INITIAL_STATE,'I want to discuss this.');
+    assert.deepEqual(schema.properties.userAction.enum,load('lib/simulator/contracts.ts').USER_ACTIONS);
+  } finally {globalThis.fetch=oldFetch;if(before===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=before;}
+});
+test('quiz and custom paths preserve bounded progression, breakdown and respectful separation',()=>{
+  const {choicesFor}=load('lib/simulator/contracts.ts');
+  for(const mode of ['quiz','custom']) {
+    let state=structuredClone(INITIAL_STATE);
+    for(let turn=0;turn<5;turn++) {
+      const choice=choicesFor(state).find(c=>c.action==='open');
+      const answer=answerFor(mode,mode==='quiz'?choice.id:choice.text,state);
+      state=engine.advance(state,answer,assessment(choice.action,'listen'));
+      for(const value of Object.values(state.climate))assert(Number.isInteger(value)&&value>=0&&value<=100);
+      assert.deepEqual(engine.validateState(state),state);
+      assert.equal(engine.completion(state)?.reason??null,turn===4?'turn_limit':null);
+    }
+    const first=engine.advance(INITIAL_STATE,CHOICES[0].text,assessment());
+    const choice=choicesFor(first).find(c=>c.action==='separate');
+    const answer=answerFor(mode,mode==='quiz'?choice.id:choice.text,first);
+    for(const [action,expected] of [['accept_separation','Healthy separation'],['dismiss','Relationship breakdown']]) {
+      const a=assessment(choice.action,action);
+      a.reply=action==='accept_separation'?'I accept your decision. Goodbye.':'You are making a terrible mistake.';
+      a.signals.userIntent='end_relationship';a.signals.userEvidence=answer;
+      const final=engine.advance(first,answer,a);
+      assert.equal(engine.outcome(final),expected);
+      assert.deepEqual(engine.validateState(final),final);
+    }
+  }
+});
 test('all six outcomes are reachable through supported transitions', () => {
   for(const [u,p,outcome] of [
     ['open','compromise','Constructive resolution'],['boundary','deflect','Unresolved tension'],
@@ -116,7 +209,7 @@ test('API rejects malformed and oversized bodies; passes only verified identity'
 });
 function serverHarness(options={}) {
   const calls=[];
-  const row={id,mode:options.mode??'quiz',state:structuredClone(options.state??INITIAL_STATE),turn_count:options.state?.turns.length??0};
+  const row={id,mode:options.mode??'quiz',state:structuredClone(options.state??INITIAL_STATE),busy_until:options.busyUntil,turn_count:options.state?.turns.length??0};
   let updating=false, updatedPayload, ownCountQuery=false;
   const builder={};
   for(const method of ['select','eq','gt','gte','lt','is','delete','update','insert']) builder[method]=(...args)=>{calls.push([method,...args]); if(method==='eq'&&args[0]==='user_id') ownCountQuery=true; if(method==='update') { if(options.cleanupFailure && !args[0].state) throw Error('PRIVATE_CLEANUP'); updating=true; updatedPayload=args[0]; } return builder;};
@@ -128,7 +221,7 @@ function serverHarness(options={}) {
     '@/lib/supabase/config':{getSupabaseConfig:()=>({url:'https://synthetic.example'})},
     // Relative module resolver uses this exact key.
     './provider-error':load('lib/simulator/provider-error.ts'),
-    './openai':{generateTurn:async(...args)=>{calls.push(['ai',...args]);if(options.providerErrorCode) throw new (load('lib/simulator/provider-error.ts').ProviderFailure)(options.providerErrorCode);if(options.aiFailure)throw Error('PRIVATE_SECRET');return assessment();}},
+    './openai':{generateTurn:async(...args)=>{calls.push(['ai',...args]);if(options.providerErrorCode) throw new (load('lib/simulator/provider-error.ts').ProviderFailure)(options.providerErrorCode);if(options.aiFailure)throw Error('PRIVATE_SECRET');return structuredClone(options.assessment??assessment());}},
   })('lib/simulator/server.ts');
   return {server,calls};
 }
@@ -616,4 +709,18 @@ test('missing testing quota migration fails closed without calling OpenAI or byp
     await assert.rejects(h.server.execute(owner,{action:'turn',id,expected:0,answer:'open'}),e=>e.status===503&&e.message.includes('migration'));
     assert(!h.calls.some(c=>c[0]==='ai'));assert.equal(h.calls.filter(c=>c[0]==='rpc').length,1);
   }finally{process.env=before;}
+});
+
+test('owned conversation reload reports only whether the reservation is still active',async()=>{
+  const before={...process.env};
+  try {
+    process.env.SUPABASE_SERVICE_ROLE_KEY='synthetic';delete process.env.OPENAI_API_KEY;
+    for(const [busyUntil,expected] of [[new Date(Date.now()+60000).toISOString(),true],[new Date(Date.now()-60000).toISOString(),false],[undefined,false]]) {
+      const h=serverHarness({busyUntil});const result=await h.server.execute(owner,{action:'load',id});
+      assert.equal(result.pending,expected);assert.equal(result.session.id,id);
+      assert.deepEqual(Object.keys(result).sort(),['pending','session']);
+      assert(!JSON.stringify(result).includes('busy_until'));
+      assert(!h.calls.some(c=>c[0]==='rpc'||c[0]==='ai'));
+    }
+  } finally {process.env=before;}
 });
