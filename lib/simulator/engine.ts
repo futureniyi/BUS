@@ -1,4 +1,5 @@
 import { INITIAL_STATE, createInitialState, initialClimateFor, INTENTS, PARTNER_ACTIONS, USER_ACTIONS, type Climate, type Intent, type Signals, type State, type Turn } from './contracts';
+import { ValidationFailure } from './validation-error';
 export type Assessment = Omit<Turn, 'user' | 'climate' | 'signals'> & { signals: Signals };
 type LegacyAssessment = Omit<Assessment, 'signals'> & { signals?: Signals };
 const keys = ['trust', 'communication', 'tension', 'repair'] as const;
@@ -15,26 +16,26 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 function exactFields(value: Record<string, unknown>, fields: string[]) {
-  if (Object.keys(value).length !== fields.length || fields.some(k => !Object.hasOwn(value, k))) throw Error('Invalid model output');
+  if (Object.keys(value).length !== fields.length || fields.some(k => !Object.hasOwn(value, k))) throw new ValidationFailure('Invalid model output');
 }
 export function validateAssessment(value: unknown, legacy = false): Assessment {
-  if (!object(value)) throw Error('Invalid model output');
+  if (!object(value)) throw new ValidationFailure('Invalid model output');
   const fields = ['reply', 'userAction', 'partnerAction', 'userEffect', 'partnerEffect', 'alternative', 'outsideControl'];
   if (!legacy || Object.hasOwn(value, 'signals')) fields.push('signals');
   exactFields(value, fields);
-  if (!USER_ACTIONS.includes(value.userAction as never) || !PARTNER_ACTIONS.includes(value.partnerAction as never)) throw Error('Invalid action');
+  if (!USER_ACTIONS.includes(value.userAction as never) || !PARTNER_ACTIONS.includes(value.partnerAction as never)) throw new ValidationFailure('Invalid action');
   for (const k of ['reply', 'userEffect', 'partnerEffect', 'alternative', 'outsideControl']) {
-    if (typeof value[k] !== 'string' || !value[k].trim() || value[k].length > (k === 'reply' ? 900 : 500)) throw Error('Invalid text');
+    if (typeof value[k] !== 'string' || !value[k].trim() || value[k].length > (k === 'reply' ? 900 : 500)) throw new ValidationFailure('Invalid text');
   }
   if (value.signals !== undefined) {
     const signals = value.signals;
-    if (!object(signals)) throw Error('Invalid signals');
+    if (!object(signals)) throw new ValidationFailure('Invalid signals');
     exactFields(signals, ['userIntent', 'userEvidence', 'partnerIntent', 'partnerEvidence', 'agreement']);
-    if (!INTENTS.includes(signals.userIntent as never) || !INTENTS.includes(signals.partnerIntent as never)) throw Error('Invalid intent');
-    for (const k of ['userEvidence', 'partnerEvidence']) if (typeof signals[k] !== 'string' || signals[k].length > 300) throw Error('Invalid evidence');
-    if (!object(signals.agreement)) throw Error('Invalid agreement');
+    if (!INTENTS.includes(signals.userIntent as never) || !INTENTS.includes(signals.partnerIntent as never)) throw new ValidationFailure('Invalid intent');
+    for (const k of ['userEvidence', 'partnerEvidence']) if (typeof signals[k] !== 'string' || signals[k].length > 300) throw new ValidationFailure('Invalid evidence');
+    if (!object(signals.agreement)) throw new ValidationFailure('Invalid agreement');
     exactFields(signals.agreement, ['userQuote', 'partnerQuote', 'planQuote']);
-    for (const v of Object.values(signals.agreement)) if (typeof v !== 'string' || v.length > 300) throw Error('Invalid agreement evidence');
+    for (const v of Object.values(signals.agreement)) if (typeof v !== 'string' || v.length > 300) throw new ValidationFailure('Invalid agreement evidence');
   }
   return value as Assessment;
 }
@@ -72,8 +73,18 @@ function excerpt(text: string) {
 function quoteMatches(quote: string, source: string) {
   const value = excerpt(quote).replace(/[.!?]+$/, ''), actual = comparable(source).replace(/[.!?]+$/, '');
   if (!value) return false;
-  // Short acknowledgements must be a whole message, not "yes" in "yesterday".
-  return actual === value || value.length >= 8 && actual.includes(value);
+  if (actual === value) return true;
+  // Verbatim excerpts may be short ("Yes", "8pm"). Require complete tokens
+  // at both ends, rather than an arbitrary minimum length or a partial word.
+  const word = /[\p{L}\p{N}_'\-]/u;
+  let start = actual.indexOf(value);
+  while (start !== -1) {
+    const before = Array.from(actual.slice(0, start)).at(-1) ?? '';
+    const after = Array.from(actual.slice(start + value.length))[0] ?? '';
+    if ((!word.test(value[0]) || !word.test(before)) && (!word.test(value.at(-1)!) || !word.test(after))) return true;
+    start = actual.indexOf(value, start + 1);
+  }
+  return false;
 }
 function closingIntent(value: Intent, evidence: string): Intent {
   if (/\b(if|might|would|could|imagine|pretend|quoted)\b/i.test(evidence)) return 'continue';
@@ -84,7 +95,7 @@ function closingIntent(value: Intent, evidence: string): Intent {
 }
 function intent(value: Intent, evidence: string, source: string): Intent {
   if (value === 'continue') return value;
-  if (!quoteMatches(evidence, source)) throw Error('Ungrounded intent');
+  if (!quoteMatches(evidence, source)) throw new ValidationFailure('Ungrounded intent');
   if (value === 'end_relationship' && (!explicitTermination(evidence) || !explicitTermination(source))) {
     if (/\b(break from (?:this|the) conversation|pause (?:this|the) conversation|take a break|talk tomorrow)\b/i.test(source)) return closingIntent('pause', evidence);
     return closingIntent('goodbye', evidence);
@@ -103,13 +114,13 @@ function groundedSignals(state: State, user: string, a: Assessment): Signals {
   const agreement = s.agreement;
   const supplied = Object.values(agreement).filter(Boolean).length;
   if (supplied !== 0) {
-    if (supplied !== 3) throw Error('Incomplete agreement');
-    if (/\b(?:that|this|it) (?:doesn't|does not|won't|will not) work\b|\bi (?:don't|do not|cannot|can't|won't|will not) (?:agree|accept|commit)\b/i.test(agreement.userQuote + ' ' + agreement.partnerQuote)) throw Error('Contradicted agreement');
+    if (supplied !== 3) throw new ValidationFailure('Incomplete agreement');
+    if (/\b(?:that|this|it) (?:doesn't|does not|won't|will not) work\b|\bi (?:don't|do not|cannot|can't|won't|will not) (?:agree|accept|commit)\b/i.test(agreement.userQuote + ' ' + agreement.partnerQuote)) throw new ValidationFailure('Contradicted agreement');
     const users = [...state.turns.map(t => t.user), user];
     const replies = [...state.turns.map(t => t.reply), a.reply];
-    if (!users.some(source => quoteMatches(agreement.userQuote, source)) || !replies.some(source => quoteMatches(agreement.partnerQuote, source))) throw Error('Ungrounded agreement');
-    if (!quoteMatches(agreement.userQuote, user) && !quoteMatches(agreement.partnerQuote, a.reply)) throw Error('Stale agreement');
-    if (!quoteMatches(agreement.planQuote, agreement.userQuote) && !quoteMatches(agreement.planQuote, agreement.partnerQuote)) throw Error('Ungrounded plan');
+    if (!users.some(source => quoteMatches(agreement.userQuote, source)) || !replies.some(source => quoteMatches(agreement.partnerQuote, source))) throw new ValidationFailure('Ungrounded agreement');
+    if (!quoteMatches(agreement.userQuote, user) && !quoteMatches(agreement.partnerQuote, a.reply)) throw new ValidationFailure('Stale agreement');
+    if (!quoteMatches(agreement.planQuote, agreement.userQuote) && !quoteMatches(agreement.planQuote, agreement.partnerQuote)) throw new ValidationFailure('Ungrounded plan');
   }
   return s;
 }
@@ -142,7 +153,7 @@ export function completion(state: State): { reason: 'resolution' | 'relationship
   return null;
 }
 function applyTurn(state: State, user: string, raw: unknown, replay = false): State {
-  if (state.version !== 1 || state.turns.length >= 5 || !replay && completion(state)) throw Error('Conversation complete');
+  if (state.version !== 1 || state.turns.length >= 5 || !replay && completion(state)) throw new ValidationFailure('Conversation complete');
   const a: LegacyAssessment = validateAssessment(raw, replay);
   if (a.signals) {
     a.signals = groundedSignals(state, user, a as Assessment);
@@ -178,18 +189,18 @@ export function outcome(state: State) {
   return 'Unresolved tension';
 }
 export function validateState(raw: unknown): State {
-  if (!object(raw)) throw Error('Invalid state');
+  if (!object(raw)) throw new ValidationFailure('Invalid state');
   const s = raw as unknown as State;
-  if (s.version !== 1 || !Array.isArray(s.turns) || s.turns.length > 5) throw Error('Invalid state');
+  if (s.version !== 1 || !Array.isArray(s.turns) || s.turns.length > 5) throw new ValidationFailure('Invalid state');
   let rebuilt: State = s.scenarioId === undefined ? structuredClone(INITIAL_STATE) : createInitialState(s.scenarioId);
   for (const turn of s.turns) {
-    if (!turn || typeof turn.user !== 'string' || !turn.user.trim() || turn.user.length > 1200) throw Error('Invalid turn');
-    if (rebuilt.turns.at(-1)?.signals && completion(rebuilt)) throw Error('Turn after completion');
+    if (!turn || typeof turn.user !== 'string' || !turn.user.trim() || turn.user.length > 1200) throw new ValidationFailure('Invalid turn');
+    if (rebuilt.turns.at(-1)?.signals && completion(rebuilt)) throw new ValidationFailure('Turn after completion');
     const { user, climate, ...assessment } = turn;
     rebuilt = applyTurn(rebuilt, user, assessment, true);
-    if (keys.some(k => climate?.[k] !== rebuilt.climate[k])) throw Error('Invalid climate');
+    if (keys.some(k => climate?.[k] !== rebuilt.climate[k])) throw new ValidationFailure('Invalid climate');
   }
-  if (keys.some(k => s.climate?.[k] !== rebuilt.climate[k])) throw Error('Invalid climate');
+  if (keys.some(k => s.climate?.[k] !== rebuilt.climate[k])) throw new ValidationFailure('Invalid climate');
   return rebuilt;
 }
 function distinct(texts: string[]) {
