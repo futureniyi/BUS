@@ -49,13 +49,13 @@ export default async function HomePage() {
         <span className="section-caption">{user ? "Four ways to make space for yourself" : "Sign in to make these tools yours"}</span>
       </div>
       <div className="dashboard-tools">{practices.map(practice => <Link className="dashboard-tool" href={practice.href} key={practice.href}>
-        <span className="tool-status">{user ? "AVAILABLE" : "SIGN IN TO USE"}</span><h3>{practice.title}</h3><p>{practice.description}</p><span className="tool-arrow" aria-hidden="true">↗</span>
+        <span className="tool-status">{user ? "AVAILABLE" : "SIGN IN TO USE"}</span><h3>{practice.title}</h3><p>{practice.description}</p>
       </Link>)}</div>
     </section>
     <section aria-labelledby="relationship-scenarios" className="dashboard-section">
       <div className="section-heading"><div><p className="eyebrow">RELATIONSHIP PRACTICE</p><h2 id="relationship-scenarios">Which conversation feels familiar?</h2></div><span className="section-caption">Six fictional scenarios · up to five turns</span></div>
       <div className="dashboard-tools">{SCENARIOS.map(scenario => <Link className="dashboard-tool" href={`/simulator?scenario=${scenario.id}`} key={scenario.id}>
-        <span className="tool-status">QUIZ + CUSTOM RESPONSE</span><h3>{scenario.title}</h3><p>{scenario.description}</p><span className="tool-arrow" aria-hidden="true">↗</span>
+        <span className="tool-status">QUIZ + CUSTOM RESPONSE</span><h3>{scenario.title}</h3><p>{scenario.description}</p>
       </Link>)}</div>
       <p className="dashboard-intro">AI-generated practice, not therapy or a prediction about a real relationship. Both people contribute to the outcome.</p>
     </section>
